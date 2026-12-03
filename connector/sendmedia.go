@@ -69,7 +69,7 @@ func fetchMedia(ctx context.Context, raw string) ([]byte, string, string, error)
 		return nil, "", "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; rcs-group-bot)")
-	req.Header.Set("Accept", "image/gif,image/*,video/*;q=0.8")
+	req.Header.Set("Accept", "image/gif,image/*,video/*;q=0.8,audio/*;q=0.8")
 	resp, err := mediaClient.Do(req)
 	if err != nil {
 		return nil, "", "", err
@@ -93,8 +93,8 @@ func fetchMedia(ctx context.Context, raw string) ([]byte, string, string, error)
 	if i := strings.IndexByte(mimeType, ';'); i >= 0 {
 		mimeType = strings.TrimSpace(mimeType[:i])
 	}
-	if !strings.HasPrefix(mimeType, "image/") && !strings.HasPrefix(mimeType, "video/") {
-		return nil, "", "", fmt.Errorf("not an image or video (%s)", mimeType)
+	if !strings.HasPrefix(mimeType, "image/") && !strings.HasPrefix(mimeType, "video/") && !strings.HasPrefix(mimeType, "audio/") {
+		return nil, "", "", fmt.Errorf("not an image, video or audio (%s)", mimeType)
 	}
 	name := path.Base(resp.Request.URL.Path)
 	if name == "" || name == "/" || name == "." || !strings.Contains(name, ".") {
