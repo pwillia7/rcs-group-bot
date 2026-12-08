@@ -65,6 +65,32 @@ type OutboxItem struct {
 	// cookies (from the desktop gm-cookies helper, via the agent's admin route)
 	Cookies map[string]string `json:"cookies,omitempty"`
 	Force   bool              `json:"force,omitempty"`
+
+	// retry bookkeeping, set by the connector when a send fails
+	Tries     int   `json:"tries,omitempty"`
+	FirstFail int64 `json:"firstFail,omitempty"` // unix ms
+	TextSent  bool  `json:"textSent,omitempty"`  // the text part went out; only the attachment is left
+}
+
+// A failed send goes back on the outbox while the session recovers (cookie
+// rotation: 401s until the desktop helper sends fresh ones, usually 1-2 min).
+// Media links are presigned for an hour, so give up well before that.
+const (
+	outboxRetryMaxAge   = 40 * time.Minute
+	outboxRetryMaxTries = 30
+)
+
+// errPermanent marks send failures that a retry won't fix.
+var errPermanent = errors.New("permanent")
+
+// retryable reports whether a failed item should go back on the outbox.
+func retryable(item OutboxItem, err error) bool {
+	switch item.Kind {
+	case "", "text":
+	default:
+		return false // typing is stale by then; history/cookies have their own callers
+	}
+	return !errors.Is(err, errPermanent)
 }
 
 // ---- bridge ---------------------------------------------------------------
@@ -464,21 +490,63 @@ func (b *Bridge) runOutbox(ctx context.Context) {
 			b.log.Warn().Err(err).Msg("bad outbox item")
 			continue
 		}
-		if err := b.deliver(ctx, item); err != nil {
-			b.log.Err(err).Str("id", item.ID).Str("conversation_id", item.ConversationID).Msg("send failed")
+		if err := b.deliver(ctx, &item); err != nil {
+			b.log.Err(err).Str("id", item.ID).Str("conversation_id", item.ConversationID).Int("tries", item.Tries+1).Msg("send failed")
+			if b.requeue(ctx, item, err) {
+				// Everything else fails too while the session is down: pause the loop
+				// instead of spinning on the same item.
+				backoff = nextBackoff(backoff)
+				select {
+				case <-ctx.Done():
+				case <-time.After(backoff):
+				}
+			}
 		}
 	}
 }
 
-func (b *Bridge) deliver(ctx context.Context, item OutboxItem) error {
+// requeue puts a failed item back at the end of the outbox (in Redis, so it
+// survives the restart a cookie refresh triggers). Returns false if dropped.
+func (b *Bridge) requeue(ctx context.Context, item OutboxItem, err error) bool {
+	if !retryable(item, err) {
+		return false
+	}
+	now := time.Now().UnixMilli()
+	if item.FirstFail == 0 {
+		item.FirstFail = now
+	}
+	item.Tries++
+	age := time.Duration(now-item.FirstFail) * time.Millisecond
+	if item.Tries >= outboxRetryMaxTries || age > outboxRetryMaxAge {
+		b.log.Error().Str("id", item.ID).Int("tries", item.Tries).Dur("age", age).Msg("giving up on outbox item")
+		return false
+	}
+	if item.ID != "" {
+		_ = b.store.Forget(ctx, "outbox-done", item.ID) // or the retry is skipped as a duplicate
+	}
+	raw, mErr := json.Marshal(item)
+	if mErr == nil {
+		mErr = b.store.PushOutbox(ctx, raw)
+	}
+	if mErr != nil {
+		b.log.Err(mErr).Str("id", item.ID).Msg("requeue outbox item")
+		return false
+	}
+	b.log.Warn().Str("id", item.ID).Int("tries", item.Tries).Msg("outbox item queued for retry")
+	return true
+}
+
+// deliver sends one outbox item. It may clear item.Text once the text part is
+// sent, so a retry of a failed attachment doesn't repeat it.
+func (b *Bridge) deliver(ctx context.Context, item *OutboxItem) error {
 	if item.Kind == "cookies" {
-		return b.applyCookies(ctx, item)
+		return b.applyCookies(ctx, *item)
 	}
 	if b.cli == nil || b.loggedOut.Load() {
-		return errors.New("not connected (waiting for fresh cookies); dropping " + item.Kind)
+		return errors.New("not connected (waiting for fresh cookies)")
 	}
 	if !b.allowed(item.ConversationID) {
-		return errors.New("refusing to send to non-allowlisted conversation")
+		return fmt.Errorf("%w: refusing to send to non-allowlisted conversation", errPermanent)
 	}
 	if item.ID != "" {
 		if first, _ := b.store.FirstSeen(ctx, "outbox-done", item.ID, 24*time.Hour); !first {
@@ -490,10 +558,10 @@ func (b *Bridge) deliver(ctx context.Context, item OutboxItem) error {
 		return err
 	}
 	if !b.lineAllows(conv) {
-		return errors.New("conversation is not on the configured line")
+		return fmt.Errorf("%w: conversation is not on the configured line", errPermanent)
 	}
 	if item.Kind == "history" {
-		return b.handleHistory(ctx, conv, item)
+		return b.handleHistory(ctx, conv, *item)
 	}
 	simPayload := conv.GetSimCard().GetSIMData().GetSIMPayload()
 	if item.Kind == "typing" {
@@ -506,7 +574,7 @@ func (b *Bridge) deliver(ctx context.Context, item OutboxItem) error {
 		if media, err = b.mediaInfo(ctx, item.MediaURL); err != nil {
 			return err
 		}
-		if text == "" {
+		if text == "" && !item.TextSent {
 			// A bare attachment would look like the owner sent it; mark it first.
 			text = b.cfg.BotMarker
 		}
@@ -520,6 +588,7 @@ func (b *Bridge) deliver(ctx context.Context, item OutboxItem) error {
 		}); err != nil {
 			return err
 		}
+		item.Text, item.TextSent = "", true
 	}
 	if media != nil {
 		// The attachment goes in its own message, like Messages for Web / mautrix
