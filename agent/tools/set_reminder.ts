@@ -27,6 +27,6 @@ export default defineTool({
 
     const by = String(ctx.session.auth.current?.attributes?.name ?? "") || "someone";
     const r = await addReminder({ conversationId, text, by, dueAt, repeat });
-    return `Reminder ${r.id} set for ${formatLocal(r.dueAt)}${repeat !== "none" ? `, repeating ${repeat}` : ""}.`;
+    return `Reminder ${r.id} set for ${formatLocal(r.dueAt)}${repeat !== "none" ? `, repeating ${repeat}` : ""}. Confirm the time back to the group in one short line; don't call no_reply.`;
   },
 });
