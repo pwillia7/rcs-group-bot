@@ -243,12 +243,13 @@ func cmdList(ctx context.Context, cfg Config, store Store, log zerolog.Logger) e
 // these loops run around the clock, so check the daily total before shortening
 // any of them.
 const (
-	leaseTTL     = 150 * time.Second
-	leaseRenew   = time.Minute // two attempts within the TTL
-	standbyWait  = time.Minute // a clean release wakes the standby immediately
-	outboxWait   = time.Minute // blocking pop: returns as soon as there is an item
-	beatInterval = 2 * time.Minute
-	maxBackoff   = time.Minute // between retries while Redis is failing
+	leaseTTL        = 150 * time.Second
+	leaseRenew      = time.Minute // two attempts within the TTL
+	standbyWait     = time.Minute // a clean release wakes the standby immediately
+	outboxWait      = time.Minute // blocking pop: returns as soon as there is an item
+	outboxDrainWait = time.Minute // how long a restart waits for the item being sent
+	beatInterval    = 2 * time.Minute
+	maxBackoff      = time.Minute // between retries while Redis is failing
 )
 
 func nextBackoff(d time.Duration) time.Duration {
@@ -347,7 +348,21 @@ func cmdServe(ctx context.Context, cfg Config, store Store, log zerolog.Logger) 
 		}
 	}
 
-	go b.runOutbox(ctx)
+	// The outbox loop gets its own context so a restart can stop it and wait:
+	// an item popped while the process exits was lost (2026-12-13: a picture
+	// failed "not connected" during a cookie refresh and the process exited
+	// before the requeue reached Redis).
+	outCtx, stopOutbox := context.WithCancel(ctx)
+	outboxDone := make(chan struct{})
+	go func() { b.runOutbox(outCtx); close(outboxDone) }()
+	drainOutbox := func() {
+		stopOutbox()
+		select {
+		case <-outboxDone:
+		case <-time.After(outboxDrainWait):
+			log.Warn().Msg("outbox still busy at shutdown")
+		}
+	}
 
 	renew := time.NewTicker(leaseRenew)
 	save := time.NewTicker(10 * time.Minute)
@@ -359,12 +374,14 @@ func cmdServe(ctx context.Context, cfg Config, store Store, log zerolog.Logger) 
 	for {
 		select {
 		case <-ctx.Done():
+			drainOutbox()
 			b.saveSession(context.Background())
 			log.Info().Msg("shutting down")
 			return nil
 		case reason := <-b.restart:
 			// Session replaced (cookie refresh or re-pair): exit cleanly and let the
 			// daemon supervisor start a fresh process with the new session.
+			drainOutbox()
 			log.Info().Str("reason", reason).Msg("restarting")
 			return nil
 		case <-renew.C:

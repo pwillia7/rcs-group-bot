@@ -517,6 +517,9 @@ func (b *Bridge) requeue(ctx context.Context, item OutboxItem, err error) bool {
 	if !retryable(item, err) {
 		return false
 	}
+	// Still requeue when the loop is stopping: the item is already off the list.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	now := time.Now().UnixMilli()
 	if item.FirstFail == 0 {
 		item.FirstFail = now

@@ -48,3 +48,31 @@ func TestRequeueFailedSend(t *testing.T) {
 		t.Fatal("item past max age was requeued")
 	}
 }
+
+// A restart cancels the outbox loop's context; the item it had popped must
+// still go back on the list (2026-12-13: a picture was lost this way).
+func TestRequeueAfterStop(t *testing.T) {
+	store, err := newLocalStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bridge{store: ctxStore{store}, log: zerolog.Nop()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !b.requeue(ctx, OutboxItem{ID: "image:x", ConversationID: "1"}, errors.New("not connected (waiting for fresh cookies)")) {
+		t.Fatal("item was not requeued after the loop stopped")
+	}
+	if raw, _ := store.PopOutbox(context.Background(), time.Second); raw == nil {
+		t.Fatal("requeued item is not on the outbox")
+	}
+}
+
+// ctxStore fails pushes on a cancelled context, as the Redis store does.
+type ctxStore struct{ Store }
+
+func (s ctxStore) PushOutbox(ctx context.Context, item []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.Store.PushOutbox(ctx, item)
+}
