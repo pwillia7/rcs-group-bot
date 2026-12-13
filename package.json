@@ -12,10 +12,10 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.92",
-    "@eve/agent-browser": "0.1.0-rc.1",
+    "@eve/agent-browser": "0.4.0",
     "@upstash/redis": "1.41.0",
     "ai": "7.0.173",
-    "eve": "1.0.0-rc.17",
+    "eve": "1.11.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
