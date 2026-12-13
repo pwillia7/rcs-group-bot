@@ -9,7 +9,9 @@ import { applyIntent, findPoll, parseIntent } from "../lib/polls";
 
 // Inbound event posted by the Go connector (connector/bridge.go InboundEvent).
 type InboundEvent = {
-  type: "message" | "alert";
+  type: "message" | "alert" | "reaction";
+  /** type "reaction": the emoji. `text` is then the bot message it's on. */
+  reaction?: string;
   conversationId?: string;
   conversationName?: string;
   isGroup?: boolean;
@@ -69,6 +71,36 @@ function formatLine(evt: InboundEvent): string {
     (photos ? ` [sent ${photos === 1 ? "a photo" : `${photos} photos`}, attached]` : "") +
     (unattached.length ? ` [sent ${unattached.join(", ")}]` : "");
   return `[${time}] ${who}: ${evt.text ?? ""}${attachments}`;
+}
+
+/** `[time] Sam reacted 👎 to your message: "…"` */
+function reactionLine(evt: InboundEvent): string {
+  const time = new Date(evt.timestamp ?? Date.now()).toLocaleString("en-US", {
+    timeZone: TZ,
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const who = evt.sender?.isMe ? `${evt.sender.name || "Owner"} (the phone's owner)` : evt.sender?.name || "Someone";
+  const text = (evt.text ?? "").replace(/\s+/g, " ").trim();
+  const media = (evt.attachments ?? []).length > 0;
+  const what = text
+    ? `your message${media ? " (with media)" : ""}: "${text.length > 120 ? `${text.slice(0, 117)}...` : text}"`
+    : media
+      ? "something you posted (a picture, GIF or video)"
+      : "one of your messages";
+  return `[${time}] ${who} reacted ${evt.reaction} to ${what}`;
+}
+
+/** Keep an un-addressed line as context for the next time the bot is mentioned. */
+async function rememberLine(conv: string, line: string) {
+  const r = redis();
+  await r.rpush(keys.recent(conv), line);
+  await r.ltrim(keys.recent(conv), -BACKLOG_MAX, -1);
+  await r.expire(keys.recent(conv), 3 * 24 * 3600);
 }
 
 /** Split a long reply on paragraph/sentence boundaries so each RCS bubble stays readable. */
@@ -204,6 +236,11 @@ export default defineChannel<State>({
       if (evt.type === "alert") {
         console.error(`[gmessages] connector alert: ${evt.alert}`);
         return new Response("ok");
+      }
+      if (evt.type === "reaction" && evt.conversationId && evt.reaction) {
+        // Feedback on something the bot sent. Context for the next mention, never a turn of its own.
+        await rememberLine(evt.conversationId, reactionLine(evt));
+        return new Response(null, { status: 202 });
       }
       if (evt.type !== "message" || !evt.conversationId || !evt.messageId) {
         return new Response("ignored");

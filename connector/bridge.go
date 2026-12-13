@@ -46,6 +46,7 @@ type InboundEvent struct {
 	Participants     []string   `json:"participants,omitempty"`
 	Timestamp        int64      `json:"timestamp,omitempty"` // unix ms
 	Alert            string     `json:"alert,omitempty"`
+	Reaction         string     `json:"reaction,omitempty"` // type "reaction": the emoji; Text is the bot message it's on
 }
 
 type OutboxItem struct {
@@ -305,6 +306,8 @@ func (b *Bridge) processMessage(ctx context.Context, m *libgm.WrappedMessage, fo
 		b.log.Debug().Str("conversation_id", convID).Msg("ignoring message in non-allowlisted conversation")
 		return
 	}
+	// Reactions on the bot's messages come as updates to those messages.
+	b.checkBotReactions(ctx, m, convID, messageText(m))
 	// Our own sends: log their status transitions (so a send the phone later
 	// fails is visible) and stop here — they're never forwarded.
 	if tmp := m.GetTmpID(); tmp != "" {
