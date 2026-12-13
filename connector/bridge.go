@@ -467,21 +467,25 @@ func (b *Bridge) postWebhook(ctx context.Context, evt InboundEvent) error {
 // ---- outbound ---------------------------------------------------------------
 
 func (b *Bridge) runOutbox(ctx context.Context) {
-	var backoff time.Duration
+	// Two backoffs: a successful pop must not reset the send backoff, or a
+	// requeued item is retried every 2 s and burns all outboxRetryMaxTries in
+	// a minute, less than a cookie refresh takes (2026-12-11: a reply was
+	// dropped 2 min before the session came back).
+	var popBackoff, sendBackoff time.Duration
 	for ctx.Err() == nil {
 		raw, err := b.store.PopOutbox(ctx, outboxWait)
 		if err != nil {
 			if ctx.Err() == nil {
-				backoff = nextBackoff(backoff)
-				b.log.Warn().Err(err).Dur("retry_in", backoff).Msg("outbox pop")
+				popBackoff = nextBackoff(popBackoff)
+				b.log.Warn().Err(err).Dur("retry_in", popBackoff).Msg("outbox pop")
 				select {
 				case <-ctx.Done():
-				case <-time.After(backoff):
+				case <-time.After(popBackoff):
 				}
 			}
 			continue
 		}
-		backoff = 0
+		popBackoff = 0
 		if raw == nil {
 			continue
 		}
@@ -495,12 +499,14 @@ func (b *Bridge) runOutbox(ctx context.Context) {
 			if b.requeue(ctx, item, err) {
 				// Everything else fails too while the session is down: pause the loop
 				// instead of spinning on the same item.
-				backoff = nextBackoff(backoff)
+				sendBackoff = nextBackoff(sendBackoff)
 				select {
 				case <-ctx.Done():
-				case <-time.After(backoff):
+				case <-time.After(sendBackoff):
 				}
 			}
+		} else {
+			sendBackoff = 0
 		}
 	}
 }
