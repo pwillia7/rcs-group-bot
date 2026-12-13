@@ -103,8 +103,9 @@ type Bridge struct {
 	cli   *libgm.Client
 	http  *http.Client
 
-	convs      sync.Map // conversationID -> *gmproto.Conversation
-	mediaWaits sync.Map // messageID -> *libgm.WrappedMessage (latest version, waiting for full-size media)
+	convs      sync.Map    // conversationID -> *gmproto.Conversation
+	catchingUp atomic.Bool // a post-reconnect catch-up is scheduled or running
+	mediaWaits sync.Map    // messageID -> *libgm.WrappedMessage (latest version, waiting for full-size media)
 	sims       atomic.Pointer[[]*gmproto.SIMCard]
 	ready      atomic.Bool
 	loggedOut  atomic.Bool
@@ -182,6 +183,7 @@ func (b *Bridge) handleEvent(ctx context.Context, raw any) {
 		b.log.Warn().Err(evt.Error).Msg("long-poll temporary error")
 	case *events.ListenRecovered:
 		b.log.Info().Msg("long-poll recovered")
+		b.scheduleCatchUp(ctx)
 	case *events.ListenFatalError:
 		b.loggedOut.Store(true)
 		b.markNeedsCookies(ctx, "long-poll fatal error: "+evt.Error.Error())
