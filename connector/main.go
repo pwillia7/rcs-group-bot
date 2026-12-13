@@ -374,9 +374,17 @@ func cmdServe(ctx context.Context, cfg Config, store Store, log zerolog.Logger) 
 	for {
 		select {
 		case <-ctx.Done():
-			drainOutbox()
+			// Hand over first. Vercel kills an instance soon after SIGTERM, and the
+			// drain below can take up to a minute: releasing only on return left
+			// the standby waiting out the lease TTL, deaf for 2-3 minutes on every
+			// deploy (seen 2026-12-13, a message lost at 16:31-16:34 UTC). An item
+			// still being sent here gets requeued if the new instance's connect
+			// cuts it off. Save the session before releasing, so a late save
+			// can't overwrite one the new instance has refreshed.
 			b.saveSession(context.Background())
-			log.Info().Msg("shutting down")
+			store.ReleaseLease(context.Background(), owner)
+			log.Info().Msg("released the lease; shutting down")
+			drainOutbox()
 			return nil
 		case reason := <-b.restart:
 			// Session replaced (cookie refresh or re-pair): exit cleanly and let the
