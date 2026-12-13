@@ -44,6 +44,9 @@ const MAX_IMAGES = 4; // images attached per turn (most recent)
 const MAX_SMS_CHUNK = 1500;
 const PHOTO_GRACE_MS = 1500; // a photo sent with the text shows up within ~1s
 const PHOTO_WAIT_MS = 22_000; // max extra wait while the connector fetches it (connector gives up at 20s)
+// "bot make a list" … "of movies for friday": an un-"bot" message from the same person this soon
+// after their request joins the running turn instead of waiting as backlog.
+const FOLLOW_UP_MS = 45_000;
 const TZ = process.env.BOT_TIMEZONE ?? "America/New_York";
 
 function verify(raw: string, ts: string | null, sig: string | null, secret = process.env.GM_WEBHOOK_SECRET): boolean {
@@ -202,6 +205,28 @@ async function handleCommand(evt: InboundEvent, text: string, end: () => Promise
   }
 }
 
+/** Per-sender identity from the HMAC-verified connector. `isOwner` gates owner-only capabilities such as self-modification (draft PRs). */
+function senderAuth(evt: InboundEvent) {
+  return {
+    authenticator: "gm-connector",
+    principalType: "user" as const,
+    principalId: `gm:${evt.sender?.id ?? "unknown"}`,
+    attributes: { isOwner: evt.sender?.isMe === true ? "true" : "false", name: evt.sender?.name ?? "" },
+  };
+}
+
+function channelState(evt: InboundEvent): State {
+  return { conversationId: evt.conversationId ?? "", conversationName: evt.conversationName ?? "", isGroup: evt.isGroup ?? true };
+}
+
+/** Is this un-"bot" message the same person adding to the request the bot is working on right now? */
+async function isFollowUp(evt: InboundEvent): Promise<boolean> {
+  const open = await redis().get<{ sender: string; at: number }>(keys.openRequest(evt.conversationId!));
+  if (!open || !evt.sender?.id || open.sender !== evt.sender.id) return false;
+  const at = evt.timestamp ?? Date.now();
+  return at >= open.at && at - open.at <= FOLLOW_UP_MS;
+}
+
 export default defineChannel<State>({
   // One turn at a time per group; overlapping mentions queue instead of interrupting.
   turnPolicy: "queue",
@@ -269,6 +294,18 @@ export default defineChannel<State>({
         }
       }
 
+      if (!triggered && text && !evt.media?.length && !isBotText(text) && (await isFollowUp(evt))) {
+        // Steer: eve adds it to the running turn (a tool already running finishes first).
+        console.log(`[gmessages] follow-up from ${evt.sender?.name ?? "?"} steered into the running turn`);
+        await from(conv).send(`Follow-up from the same person, part of the request you're working on:\n${line}`, {
+          auth: senderAuth(evt),
+          idempotencyKey: `gm:${evt.messageId}`,
+          turnPolicy: "steer",
+          state: channelState(evt),
+        });
+        return new Response(null, { status: 202 });
+      }
+
       if (!triggered) {
         // Not addressed: remember it as context for the next time the bot is mentioned.
         const r = redis();
@@ -327,16 +364,13 @@ export default defineChannel<State>({
       // A stale flag from a turn that ended without text must not mute this one.
       await redis().del(keys.gifSent(conv));
       await source.send(files.length ? [{ type: "text" as const, text: message }, ...files] : message, {
-        // Per-sender identity from the HMAC-verified connector. `isOwner` gates
-        // owner-only capabilities such as self-modification (draft PRs).
-        auth: {
-          authenticator: "gm-connector",
-          principalType: "user",
-          principalId: `gm:${evt.sender?.id ?? "unknown"}`,
-          attributes: { isOwner: evt.sender?.isMe === true ? "true" : "false", name: evt.sender?.name ?? "" },
-        },
+        auth: senderAuth(evt),
         idempotencyKey: `gm:${evt.messageId}`,
-        state: { conversationId: conv, conversationName: evt.conversationName ?? "", isGroup: evt.isGroup ?? true },
+        state: channelState(evt),
+      });
+      // Only after the send: a follow-up that arrived before it is already in `sentAfter`.
+      await redis().set(keys.openRequest(conv), JSON.stringify({ sender: evt.sender?.id ?? "", at: evt.timestamp ?? Date.now() }), {
+        px: FOLLOW_UP_MS * 4,
       });
       return new Response(null, { status: 202 });
     }),
@@ -412,6 +446,11 @@ export default defineChannel<State>({
   ],
 
   events: {
+    async "turn.settled"(_event, ctx) {
+      // The request is answered: later messages go back to being backlog.
+      const conversationId = ctx.channel.continuation?.token;
+      if (conversationId) await redis().del(keys.openRequest(conversationId));
+    },
     async "content.completed"(event, ctx) {
       const data = event.data as { kind?: string; phase?: string; value?: unknown };
       if (data.kind !== "text" || data.phase !== "reply" || typeof data.value !== "string") return;

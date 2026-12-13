@@ -31,6 +31,11 @@ export const keys = {
   alert: (name: string) => `${prefix}:alert-agent:${name}`,
   /** Last deployment the bot was told about in this conversation (see deployNote). */
   deployNoted: (conversationId: string) => `${prefix}:deploy-noted:${conversationId}`,
+  /**
+   * JSON { sender, at } while a turn answering `sender` runs (cleared on turn.settled,
+   * TTL as a backstop). Their quick un-"bot" follow-ups steer into that turn.
+   */
+  openRequest: (conversationId: string) => `${prefix}:open-request:${conversationId}`,
   /** Set by send_gif: the GIF is the reply, so the turn's closing text is dropped. */
   gifSent: (conversationId: string) => `${prefix}:gif-sent:${conversationId}`,
 };
