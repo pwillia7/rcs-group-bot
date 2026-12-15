@@ -28,20 +28,6 @@ export const INSTALL_IMAGEMAGICK = [
   "magick -version | head -1",
 ].join(" && ");
 
-/**
- * Install ImageMagick if this sandbox doesn't have it. New sandboxes start
- * from the snapshot that has it, but a group's sandbox made before that
- * deploy is resumed as it was ("magick: command not found", 12-15). About a
- * minute, once per sandbox.
- */
-export async function ensureMagick(sandbox: SandboxSession): Promise<string | null> {
-  const has = await sandbox.run({ command: `command -v magick >/dev/null && test -f ${FONT_DIR}/Anton-Regular.ttf` });
-  if (has.exitCode === 0) return null;
-  console.log("[magick] not in this sandbox yet: installing");
-  const r = await sandbox.run({ command: INSTALL_IMAGEMAGICK, signal: AbortSignal.timeout(240_000) });
-  return r.exitCode === 0 ? null : `installing ImageMagick failed: ${(r.stderr || r.stdout).trim().slice(-800)}`;
-}
-
 /** Fonts installed by INSTALL_IMAGEMAGICK. */
 export const FONTS = {
   /** Impact's open-licence lookalike: the classic meme font. */
@@ -120,8 +106,20 @@ export async function stageFiles(sandbox: SandboxSession, dir: string, paths: st
 
 export type RunResult = { ok: true; stdout: string } | { ok: false; error: string };
 
+/**
+ * Run a command in the work folder. A group's sandbox made before the
+ * snapshot had ImageMagick is resumed as it was (eve: "Existing sessions keep
+ * their sandbox"), so the first "command not found" there installs it, about
+ * a minute once per sandbox, and runs the command again.
+ */
 export async function run(sandbox: SandboxSession, dir: string, command: string, seconds = 90): Promise<RunResult> {
-  const result = await sandbox.run({ command, workingDirectory: dir, signal: AbortSignal.timeout(seconds * 1000) });
+  let result = await sandbox.run({ command, workingDirectory: dir, signal: AbortSignal.timeout(seconds * 1000) });
+  if (result.exitCode === 127 && /\b(magick|convert|identify): (command )?not found/.test(result.stderr)) {
+    console.log("[magick] not in this sandbox yet: installing");
+    const install = await sandbox.run({ command: INSTALL_IMAGEMAGICK, signal: AbortSignal.timeout(240_000) });
+    if (install.exitCode !== 0) return { ok: false, error: `installing ImageMagick failed: ${(install.stderr || install.stdout).trim().slice(-800)}` };
+    result = await sandbox.run({ command, workingDirectory: dir, signal: AbortSignal.timeout(seconds * 1000) });
+  }
   if (result.exitCode !== 0) return { ok: false, error: (result.stderr || result.stdout || `exit ${result.exitCode}`).trim().slice(0, 1500) };
   return { ok: true, stdout: result.stdout.trim() };
 }

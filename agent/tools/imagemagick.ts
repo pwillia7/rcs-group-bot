@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { fetchPicture, FONTS, readOutput, ensureMagick, run, stage, stageFiles, type Input } from "../lib/magick";
+import { fetchPicture, FONTS, readOutput, run, stage, stageFiles, type Input } from "../lib/magick";
 import { postPicture } from "../lib/post-picture";
 
 // ImageMagick on photos someone sent or picture links, in the sandbox
@@ -35,8 +35,6 @@ export default defineTool({
     }
     try {
       const sandbox = await ctx.getSandbox();
-      const missing = await ensureMagick(sandbox);
-      if (missing) return `ImageMagick isn't working in the sandbox: ${missing}`;
       const { dir } = await stage(sandbox, `magick-${ctx.callId ?? randomUUID()}`, []);
       const local = await stageFiles(sandbox, dir, files);
       if ("error" in local) return local.error;
