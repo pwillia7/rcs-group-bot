@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { Gate, Loading } from "@/components/gate";
 import { PageHead, Section } from "@/components/page-head";
 import { dayLabel, readJournal } from "@/lib/data/journal";
+import { readTurns } from "@/lib/data/turns";
 
 import { Bars, Donut } from "./charts";
 
@@ -25,7 +26,7 @@ export default function Page() {
 const DAYS = 30;
 
 async function Content() {
-  const entries = await readJournal();
+  const [entries, turns] = await Promise.all([readJournal(), readTurns()]);
   const recent = entries.slice(0, DAYS);
   if (!recent.length) return <p className="empty">No stats yet: they come from the journal, which starts the morning after the chat log does.</p>;
   const people = new Map<string, number>();
@@ -41,6 +42,12 @@ async function Content() {
   // The bot posts from the owner's phone; the journal already counts its
   // emoji-marked messages apart from the owner's, so it gets its own row.
   const talkers = [...people, ["Bot", bot] as [string, number]].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const since = Date.now() - recent.length * 86_400_000;
+  const botTurns = turns.filter((t) => t.at >= since);
+  const onQwen = botTurns.filter((t) => t.models.length && t.models.every((m) => /qwen/i.test(m))).length;
+  const toolCounts = new Map<string, number>();
+  for (const t of botTurns) for (const tool of new Set(t.tools)) toolCounts.set(tool, (toolCounts.get(tool) ?? 0) + 1);
+  const topTools = [...toolCounts].sort((a, b) => b[1] - a[1]).slice(0, 8);
   const busiest = [...recent].sort((a, b) => b.stats.messages - a.stats.messages)[0];
   const span = recent.length === 1 ? "1 day" : `${recent.length} days`;
   return (
@@ -56,10 +63,6 @@ async function Content() {
             <span>a day on average</span>
           </div>
           <div className="figure">
-            <b>{bot.toLocaleString()}</b>
-            <span>from the bot</span>
-          </div>
-          <div className="figure">
             <b>{links}</b>
             <span>links shared</span>
           </div>
@@ -68,6 +71,38 @@ async function Content() {
             <span>busiest day ({busiest.stats.messages})</span>
           </div>
         </div>
+      </Section>
+      <Section title="The bot">
+        <div className="figures">
+          <div className="figure">
+            <b>{bot.toLocaleString()}</b>
+            <span>messages it sent</span>
+          </div>
+          <div className="figure">
+            <b>{messages ? Math.round((bot / messages) * 100) : 0}%</b>
+            <span>of the whole chat</span>
+          </div>
+          <div className="figure">
+            <b>{Math.round(bot / recent.length)}</b>
+            <span>messages a day</span>
+          </div>
+          <div className="figure">
+            <b>{botTurns.length}</b>
+            <span>times it answered (since the turn log began)</span>
+          </div>
+          <div className="figure">
+            <b>{botTurns.length ? `${Math.round((onQwen / botTurns.length) * 100)}%` : "–"}</b>
+            <span>answered on the home PC</span>
+          </div>
+        </div>
+        <Bars
+          color="green"
+          bars={[...recent].reverse().map((e) => ({ label: dayLabel(e.day, { month: "numeric", day: "numeric" }), value: e.stats.botMessages }))}
+          label="Bot messages per day"
+        />
+        {topTools.length > 0 && (
+          <Bars direction="horizontal" color="green" bars={topTools.map(([label, value]) => ({ label: label.replace(/^browser__/, "browser ").replace(/_/g, " "), value }))} label="Tools the bot used most, by turns" />
+        )}
       </Section>
       <Section title="Who talks the most">
         <Bars
