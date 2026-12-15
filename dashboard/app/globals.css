@@ -340,3 +340,6 @@ details[open] > summary::before { content: "−"; }
 .link-list p.link-desc { color: var(--dim); font-size: 14px; }
 .dim.block { display: block; margin-top: 2px; font-size: 13px; white-space: normal; }
 a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+
+.note { max-width: 80ch; margin: 0 0 20px; font-size: 15px; }
+.note code { font-size: 13px; color: var(--data); }

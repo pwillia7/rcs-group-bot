@@ -17,6 +17,8 @@ export function redis(): Redis {
 // Must match the connector's REDIS_PREFIX.
 const prefix = process.env.REDIS_PREFIX ?? "gm";
 export const keys = {
+  /** Daily usage tally for the dashboard's savings estimate (lib/usage.ts): one hash per billing day. */
+  usageDay: (day: string) => `${prefix}:usage:${day}`,
   outbox: `${prefix}:outbox`,
   modelMode: `${prefix}:model-mode`,
   /** Set (with a TTL) when Qwen missed its first-token deadline; auto mode uses Claude meanwhile. */

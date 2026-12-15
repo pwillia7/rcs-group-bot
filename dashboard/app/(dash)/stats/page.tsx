@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { Gate, Loading } from "@/components/gate";
 import { PageHead, Section } from "@/components/page-head";
 import { dayLabel, readJournal } from "@/lib/data/journal";
+import { readSavings, SONNET } from "@/lib/data/savings";
 import { readTurns } from "@/lib/data/turns";
 
 import { Bars, Donut } from "./charts";
@@ -26,7 +27,7 @@ export default function Page() {
 const DAYS = 30;
 
 async function Content() {
-  const [entries, turns] = await Promise.all([readJournal(), readTurns()]);
+  const [entries, turns, savings] = await Promise.all([readJournal(), readTurns(), readSavings(DAYS)]);
   const recent = entries.slice(0, DAYS);
   if (!recent.length) return <p className="empty">No stats yet: they come from the journal, which starts the morning after the chat log does.</p>;
   const people = new Map<string, number>();
@@ -104,6 +105,30 @@ async function Content() {
           <Bars direction="horizontal" color="green" bars={topTools.map(([label, value]) => ({ label: label.replace(/^browser__/, "browser ").replace(/_/g, " "), value }))} label="Tools the bot used most, by turns" />
         )}
       </Section>
+      {savings.since && (
+        <Section title="What the local model saved">
+          <div className="figures">
+            <div className="figure">
+              <b>{usd(Math.max(0, savings.asSonnet - savings.actual))}</b>
+              <span>saved</span>
+            </div>
+            <div className="figure">
+              <b>{usd(savings.asSonnet)}</b>
+              <span>
+                {savings.turns} replies as {SONNET.name}
+              </span>
+            </div>
+            <div className="figure">
+              <b>{usd(savings.actual)}</b>
+              <span>really paid (AI Gateway fallback)</span>
+            </div>
+          </div>
+          <p className="dim note">
+            Every reply priced as {SONNET.name} on AI Gateway ($2 per million tokens read, $0.10 cached, $10 per million written; list prices on Dec 15, 2026),
+            minus what the Gateway calls really cost. Before the home PC&apos;s electricity. Counted since the bot started keeping its daily tally.
+          </p>
+        </Section>
+      )}
       <Section title="Who talks the most">
         <Bars
           direction="horizontal"
@@ -125,3 +150,5 @@ async function Content() {
     </>
   );
 }
+
+const usd = (v: number) => (v >= 100 ? `$${v.toFixed(0)}` : v >= 0.995 ? `$${v.toFixed(2)}` : v > 0 ? `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}¢` : "$0");

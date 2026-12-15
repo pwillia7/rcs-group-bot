@@ -2,6 +2,7 @@ import { calls, deliveries, runs, turn } from "eve/events";
 import { defineHook } from "eve/hooks";
 
 import type { BackendCall } from "../lib/models";
+import { recordTurnUsage } from "../lib/usage";
 import { keys, redis } from "../lib/redis";
 
 export type TurnLog = {
@@ -74,6 +75,7 @@ export default defineHook({
         }
         await r.lpush(keys.turnLog, JSON.stringify(entry));
         await r.ltrim(keys.turnLog, 0, KEEP - 1);
+        await recordTurnUsage({ ...entry.tokens, costUsd: entry.costUsd }, end).catch((err) => console.warn("turn-log: usage tally", err));
       } catch (err) {
         console.warn("turn-log:", err);
       }

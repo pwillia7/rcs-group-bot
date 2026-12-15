@@ -54,6 +54,8 @@ It takes about 30–45 minutes. If you'd rather do it yourself, `SETUP.md` works
 - **Search the chat's history** on the phone, even from before the bot joined ("bot when did we last talk about the cabin trip?").
 - **Set reminders** ("bot remind us Friday at 7 to book the table"), including repeating ones.
 - **Send GIFs** ("bot send a gif of Michael Scott saying no"), as real animated attachments. No API key: it searches Tenor (then Giphy), or sends any GIF link it finds on the web.
+- **Make memes** ("bot drake meme: doing it by hand / letting the bot do it"). It finds any known meme on the web (memegen.link's templates with their exact text boxes, then imgflip) and draws the text with ImageMagick in the sandbox. Photos someone sent work too.
+- **Quick photo edits** with ImageMagick: crop, rotate, mirror, black and white, collages, a GIF from photos.
 - **Run polls** ("bot start a poll: Friday or Saturday?"). People vote by just texting the letter ("B"), can add options ("add Sunday"), and see results with "poll status".
 - **Post a daily "stupid quote"** dug up from the chat's past (optional, 9 AM).
 - **Keep a dashboard** (optional): a private website with the bot's status, every answer it gave and what it cost, a daily journal of the chat with the links people shared, and read-only copies of its memory and instructions. See [`dashboard/`](dashboard/README.md).
