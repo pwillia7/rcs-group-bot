@@ -100,18 +100,32 @@
 
 .content { width: min(1400px, 100%); padding: clamp(20px, 4vw, 48px); padding-bottom: 96px; }
 
+.menu-toggle { display: none; }
+.rail-menu { display: contents; }
+
 @media (max-width: 860px) {
   .frame-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .rail {
-    position: sticky; z-index: 20; height: auto; flex-direction: row; align-items: center; gap: 16px;
-    padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--rule); background: rgb(0 0 0 / 0.92);
+    position: sticky; z-index: 20; height: auto; overflow: visible; flex-direction: row; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--rule); background: rgb(0 0 0 / 0.94);
   }
-  .brand small, .rail .foot { display: none; }
-  .rail nav { overflow-x: auto; scrollbar-width: none; }
-  .rail nav ul { display: flex; gap: 4px; }
-  .rail nav a { margin: 0; padding: 6px 8px; white-space: nowrap; border-left: 0; border-bottom: 2px solid transparent; }
-  .rail nav a span { display: none; }
-  .rail nav a[aria-current="page"] { border-bottom-color: var(--accent); background: none; }
+  .brand small { display: none; }
+  .menu-toggle {
+    display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px;
+    font: 500 15px/1 var(--font-nerv-display); letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--ink); background: none; border: 1px solid var(--rule-strong); cursor: pointer;
+  }
+  .menu-toggle[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+  .menu-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .rail-menu { display: none; }
+  .rail-menu[data-open] {
+    display: grid; gap: 20px; position: absolute; top: 100%; left: 0; right: 0;
+    max-height: calc(100dvh - 70px); overflow-y: auto; padding: 16px 16px 24px;
+    background: #050505; border-bottom: 1px solid var(--rule-strong); box-shadow: 0 24px 48px rgb(0 0 0 / 0.8);
+  }
+  .rail nav ul { grid-template-columns: 1fr 1fr; gap: 2px 16px; }
+  .rail nav a { margin: 0; padding: 12px 10px; min-height: 44px; align-items: center; }
+  .rail .foot { margin-top: 0; padding-top: 16px; border-top: 1px solid var(--rule); }
 }
 
 /* ---------- Page header and sections ---------- */
@@ -288,3 +302,34 @@ details[open] > summary::before { content: "−"; }
 .choices { border: 0; padding: 0; margin: 0 0 16px; display: grid; gap: 10px; }
 .choices label { display: flex; gap: 12px; align-items: baseline; cursor: pointer; }
 .choices input { accent-color: var(--accent); }
+
+/* ---------- Phones ---------- */
+
+@media (max-width: 640px) {
+  .figures { grid-template-columns: 1fr 1fr; gap: 20px 16px; }
+  .figure b { font-size: 28px; }
+  .page-head { margin-bottom: 24px; }
+  .entry-title { font-size: 24px; }
+  .page-head .row { width: 100%; }
+  .page-head .row .btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; }
+  .section { margin-bottom: 40px; }
+  .days a { gap: 2px; }
+  .days .dim { white-space: normal; }
+}
+
+/* ---------- Donut and ring charts ---------- */
+
+.chart.donut > div { display: flex; justify-content: center; }
+.figures-with-ring { display: grid; grid-template-columns: auto 1fr; gap: 24px 40px; align-items: center; }
+@media (max-width: 640px) { .figures-with-ring { grid-template-columns: 1fr; justify-items: center; } .figures-with-ring .figures { width: 100%; } }
+
+/* ---------- NERV glance, render bar, countdowns ---------- */
+
+.glance { max-width: 560px; }
+.render-bar { display: grid; gap: 6px; max-width: 560px; margin-top: 8px; }
+.countdowns { display: flex; flex-wrap: wrap; gap: 20px; }
+.countdown { max-width: 100%; overflow: hidden; }
+/* NERV's PhaseStatusStack prints values black on black in a 48px column; give them ink and room. */
+.glance [aria-hidden] .text-nerv-black { color: var(--ink); }
+.glance [aria-hidden] .grid:has(> .text-right) { grid-template-columns: 72px minmax(0, 1fr) auto; column-gap: 10px; }
+.glance [aria-hidden] .text-right { white-space: nowrap; font-size: 11px !important; }

@@ -5,7 +5,7 @@ import { Gate, Loading } from "@/components/gate";
 import { PageHead, Section } from "@/components/page-head";
 import { dayLabel, readJournal } from "@/lib/data/journal";
 
-import { Bars } from "./charts";
+import { Bars, Donut } from "./charts";
 
 export const metadata: Metadata = { title: "Stats" };
 
@@ -38,6 +38,9 @@ async function Content() {
     bot += e.stats.botMessages;
     links += e.links.length;
   }
+  // The bot posts from the owner's phone; the journal already counts its
+  // emoji-marked messages apart from the owner's, so it gets its own row.
+  const talkers = [...people, ["Bot", bot] as [string, number]].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
   const busiest = [...recent].sort((a, b) => b.stats.messages - a.stats.messages)[0];
   const span = recent.length === 1 ? "1 day" : `${recent.length} days`;
   return (
@@ -70,9 +73,12 @@ async function Content() {
         <Bars
           direction="horizontal"
           color="orange"
-          bars={[...people].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ label: name.split(" ")[0], value }))}
-          label="Messages per person"
+          bars={talkers.map(([name, value]) => ({ label: name.split(" ")[0], value }))}
+          label="Messages per person, the bot included"
         />
+      </Section>
+      <Section title="Share of the chat">
+        <Donut slices={talkers.map(([name, value]) => ({ label: name.split(" ")[0], value }))} label="Share of messages per person, the bot included" />
       </Section>
       <Section title="Messages a day">
         <Bars

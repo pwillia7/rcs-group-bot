@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
+import { Ring } from "@/app/(dash)/stats/charts";
 import { Gate, Loading } from "@/components/gate";
 import { PageHead, Section } from "@/components/page-head";
 import { readTurns, type TurnLog } from "@/lib/data/turns";
@@ -41,26 +42,29 @@ async function Content() {
   return (
     <>
       <Section title="Last 24 hours">
-        <div className="figures">
-          <div className="figure">
-            <b>{day.length}</b>
-            <span>turns</span>
-          </div>
-          <div className="figure">
-            <b>{claude.length}</b>
-            <span>used Claude</span>
-          </div>
-          <div className="figure">
-            <b>{secs(median(day.map((t) => t.ms)))}</b>
-            <span>median time</span>
-          </div>
-          <div className="figure">
-            <b>{day.filter((t) => t.outcome !== "completed").length}</b>
-            <span>failed or cancelled</span>
-          </div>
-          <div className="figure">
-            <b>${cost.toFixed(2)}</b>
-            <span>reported model cost</span>
+        <div className="figures-with-ring">
+          {day.length > 0 && <Ring value={((day.length - claude.length) / day.length) * 100} label="On the home PC" color="green" />}
+          <div className="figures">
+            <div className="figure">
+              <b>{day.length}</b>
+              <span>turns</span>
+            </div>
+            <div className="figure">
+              <b>{claude.length}</b>
+              <span>used Claude</span>
+            </div>
+            <div className="figure">
+              <b>{secs(median(day.map((t) => t.ms)))}</b>
+              <span>median time</span>
+            </div>
+            <div className="figure">
+              <b>{day.filter((t) => t.outcome !== "completed").length}</b>
+              <span>failed or cancelled</span>
+            </div>
+            <div className="figure">
+              <b>${cost.toFixed(2)}</b>
+              <span>reported model cost</span>
+            </div>
           </div>
         </div>
       </Section>

@@ -3,7 +3,7 @@ import { Suspense } from "react";
 
 import { Gate, Loading } from "@/components/gate";
 import { PageHead, Section } from "@/components/page-head";
-import { StatusPanel } from "@/components/status-panel";
+import { StatusGlance } from "@/components/status-panel";
 import { dayLabel, readJournal } from "@/lib/data/journal";
 import { readStatus } from "@/lib/data/status";
 import { readTurns } from "@/lib/data/turns";
@@ -28,7 +28,7 @@ async function Content() {
   return (
     <>
       <Section title="Right now" link={{ href: "/status", label: "Status" }}>
-        <StatusPanel s={status} />
+        <StatusGlance s={status} />
       </Section>
       {latest && (
         <Section title="Yesterday in the chat" link={{ href: "/journal", label: "Journal" }}>

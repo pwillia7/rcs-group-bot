@@ -10,7 +10,10 @@ import { ADMIN_COOKIE, adminPasscodeMatches, adminToken, isAdmin } from "@/lib/s
 export type Result = { ok?: string; error?: string };
 
 export async function adminSignIn(_: Result, form: FormData): Promise<Result> {
-  if (!adminPasscodeMatches(String(form.get("passcode") ?? ""))) {
+  const given = String(form.get("passcode") ?? "");
+  if (!adminPasscodeMatches(given)) {
+    // Never the value: only enough to tell autofill or a typo from a missing setting.
+    console.warn(`[admin] sign-in refused (given ${given.trim().length} chars, configured ${process.env.ADMIN_PASSCODE?.length ?? 0})`);
     await new Promise((r) => setTimeout(r, 1500));
     return { error: "That's not the admin passcode." };
   }

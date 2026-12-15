@@ -1,3 +1,5 @@
+import { PhaseStatusStack } from "@mdrbx/nerv-ui";
+
 import type { Status } from "@/lib/data/status";
 import { dayTime, time } from "@/lib/time";
 
@@ -6,33 +8,48 @@ const ago = (ms: number, now: number) => {
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 };
 
-/** One line per part of the bot: a colored dot plus the word, never color alone. */
-export function StatusPanel({ s }: { s: Status }) {
+type Row = { name: string; cls: "ok" | "warn" | "bad" | "idle"; word: string; detail: string };
+
+/** One row per part of the bot, shared by the full list and the glance stack. */
+function statusRows(s: Status): Row[] {
   const beatAge = s.connector.heartbeat ? s.at - s.connector.heartbeat : Infinity;
   const phone =
     s.connector.state !== "ok"
-      ? { cls: "bad", word: s.connector.state.replace(/-/g, " "), detail: s.connector.reason ?? "The connection to the phone needs attention." }
+      ? { cls: "bad" as const, word: s.connector.state.replace(/-/g, " "), detail: s.connector.reason ?? "The connection to the phone needs attention." }
       : beatAge > 5 * 60_000
-        ? { cls: "bad", word: "silent", detail: `No heartbeat from the connector since ${s.connector.heartbeat ? ago(s.connector.heartbeat, s.at) : "ever"}.` }
-        : { cls: "ok", word: "connected", detail: `Linked to the phone; last heartbeat ${ago(s.connector.heartbeat!, s.at)}.` };
+        ? {
+            cls: "bad" as const,
+            word: "silent",
+            detail: `No heartbeat from the connector since ${s.connector.heartbeat ? ago(s.connector.heartbeat, s.at) : "ever"}.`,
+          }
+        : { cls: "ok" as const, word: "connected", detail: `Linked to the phone; last heartbeat ${ago(s.connector.heartbeat!, s.at)}.` };
   const brain =
     s.mode === "claude"
-      ? { cls: "warn", word: "Claude", detail: "Set to always use Claude (AI Gateway)." }
+      ? { cls: "warn" as const, word: "Claude", detail: "Set to always use Claude (AI Gateway)." }
       : s.mode === "qwen"
-        ? { cls: "ok", word: "Qwen", detail: "Set to always use Qwen." }
+        ? { cls: "ok" as const, word: "Qwen", detail: "Set to always use Qwen." }
         : s.qwenStandIn
-          ? { cls: "warn", word: "Claude standing in", detail: "Qwen was slow to answer, so Claude takes messages for a few minutes." }
-          : { cls: "ok", word: "auto", detail: `Qwen when it's up, Claude otherwise. Last reply came from ${s.lastBackend === "claude" ? "Claude" : "Qwen"}.` };
-  const rows = [
+          ? { cls: "warn" as const, word: "Claude standing in", detail: "Qwen was slow to answer, so Claude takes messages for a few minutes." }
+          : {
+              cls: "ok" as const,
+              word: "auto",
+              detail: `Qwen when it's up, Claude otherwise. Last reply came from ${s.lastBackend === "claude" ? "Claude" : "Qwen"}.`,
+            };
+  return [
     { name: "Phone link", ...phone },
     { name: "Model", ...brain },
     {
       name: "Chat today",
-      cls: s.today.messages ? "ok" : "idle",
+      cls: s.today.messages ? ("ok" as const) : ("idle" as const),
       word: `${s.today.messages} message${s.today.messages === 1 ? "" : "s"}`,
       detail: s.today.last ? `Last from ${s.today.last.from} at ${time(s.today.last.ts)}.` : "Quiet so far.",
     },
   ];
+}
+
+/** One line per part of the bot: a colored dot plus the word, never color alone. */
+export function StatusPanel({ s }: { s: Status }) {
+  const rows = statusRows(s);
   return (
     <ul className="status">
       {rows.map((r) => (
@@ -43,6 +60,27 @@ export function StatusPanel({ s }: { s: Status }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+const PHASE = { ok: "ok", warn: "warning", bad: "danger", idle: "inactive" } as const;
+
+/** The same rows as a NERV phase stack: the overview's quick look. */
+export function StatusGlance({ s }: { s: Status }) {
+  const rows = statusRows(s);
+  return (
+    <div className="glance">
+      <div aria-hidden="true">
+        <PhaseStatusStack title="Systems" color="orange" phases={rows.map((r) => ({ label: r.name, status: PHASE[r.cls], value: r.word.toUpperCase() }))} />
+      </div>
+      <ul className="sr-only">
+        {rows.map((r) => (
+          <li key={r.name}>
+            {r.name}: {r.word}. {r.detail}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -57,7 +95,11 @@ export function Upcoming({ s }: { s: Status }) {
                 <b className="mono" style={{ color: "var(--data)" }}>
                   {dayTime(r.dueAt)}
                 </b>{" "}
-                {r.text} <span className="dim">({r.by}{r.repeat !== "none" ? `, ${r.repeat}` : ""})</span>
+                {r.text}{" "}
+                <span className="dim">
+                  ({r.by}
+                  {r.repeat !== "none" ? `, ${r.repeat}` : ""})
+                </span>
               </p>
             </li>
           ))}
@@ -78,7 +120,10 @@ export function OpenPolls({ s }: { s: Status }) {
         return (
           <li key={p.id}>
             <p style={{ paddingLeft: 0 }}>
-              <b>{p.question}</b> <span className="dim">({total} vote{total === 1 ? "" : "s"})</span>
+              <b>{p.question}</b>{" "}
+              <span className="dim">
+                ({total} vote{total === 1 ? "" : "s"})
+              </span>
             </p>
             <ul className="tally" style={{ marginTop: 8 }}>
               {p.options.map((o) => (

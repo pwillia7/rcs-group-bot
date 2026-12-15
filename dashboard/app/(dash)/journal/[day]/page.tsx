@@ -37,7 +37,10 @@ async function Content({ day }: { day: string }) {
   const i = all.findIndex((e) => e.day === day);
   const newer = all[i - 1];
   const older = all[i + 1];
-  const people = Object.entries(entry.stats.byPerson).sort((a, b) => b[1] - a[1]);
+  // The bot's emoji-marked messages are counted apart from the phone owner's.
+  const people = [...Object.entries(entry.stats.byPerson), ["Bot", entry.stats.botMessages] as [string, number]]
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1]);
   return (
     <>
       <header className="page-head">
@@ -69,10 +72,6 @@ async function Content({ day }: { day: string }) {
                   <b>{n}</b>
                 </li>
               ))}
-              <li className="dim">
-                <span>the bot</span>
-                <b>{entry.stats.botMessages}</b>
-              </li>
             </ul>
           </Section>
           {entry.links.length > 0 && (

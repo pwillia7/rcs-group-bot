@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { RailMenu } from "@/components/rail-menu";
 import { RailLinks, RailNav } from "@/components/rail-nav";
 
 import { signOut } from "../signin/actions";
@@ -15,18 +16,20 @@ export default function DashLayout({ children }: { children: React.ReactNode }) 
           bot
           <small>the group chat&apos;s bot</small>
         </Link>
-        <nav aria-label="Sections">
-          <Suspense fallback={<RailLinks />}>
-            <RailNav />
-          </Suspense>
-        </nav>
-        <div className="foot">
-          <form action={signOut}>
-            <button type="submit" className="btn quiet">
-              Sign out
-            </button>
-          </form>
-        </div>
+        <RailMenu>
+          <nav aria-label="Sections">
+            <Suspense fallback={<RailLinks />}>
+              <RailNav />
+            </Suspense>
+          </nav>
+          <div className="foot">
+            <form action={signOut}>
+              <button type="submit" className="btn quiet">
+                Sign out
+              </button>
+            </form>
+          </div>
+        </RailMenu>
       </aside>
       <main className="content">{children}</main>
     </div>

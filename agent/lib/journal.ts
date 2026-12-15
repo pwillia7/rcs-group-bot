@@ -106,28 +106,31 @@ function stats(entries: LogEntry[]): JournalEntry["stats"] {
   return s;
 }
 
-const PROMPT = `You keep a diary of a group text chat between four friends and the AI bot that lives in it ("bot"). Below is one day of the chat. Write that day's entry.
+const PROMPT = `You keep a diary of a group text chat between friends and the AI bot that lives in it ("bot"). Below is one day of the chat. Write that day's entry.
+
+Keep it short: someone should be able to read the whole entry in under a minute. The entire entry stays under 150 words.
 
 Format, exactly:
-TITLE: <one line, like a newspaper headline, under 80 characters, specific to this day>
+TITLE: <one line, like a newspaper headline, under 60 characters, specific to this day>
 
-<1-3 short paragraphs on what happened, in order, plain and a little dry>
+<the gist of the day in 2 short sentences>
 
-## Topics
-- <each topic they talked about: what was said, who thought what>
+## Highlights
+- <3 to 5 bullets, the main things that happened or got talked about, each under 15 words>
 
-## Plans and decisions
-- <anything decided, planned or promised, with who and when; leave the section out if there's none>
+## Decided
+- <only if something was decided, planned or promised: who, what, when; otherwise leave the whole section out>
 
-## Best lines
-- "<quote, word for word>" (<who>)
+## Best line
+- "<one quote, word for word>" (<who>)
 
 ## The bot
-- <what people asked the bot for and what it made or answered>
+- <1 to 3 bullets, under 15 words each: the main things people asked the bot for>
 
 Rules:
 - Use people's names exactly as they appear in the chat; never guess a fuller or different name.
 - Only what's in the chat: no guessing, no filler, no judging people.
+- Pick what matters; skip small talk and anything minor. Short words, no adjectives for flavor.
 - Leave out anything private or embarrassing that someone wouldn't want written down (health, money troubles, fights).
 - Plain Markdown, no tables, no emoji.`;
 

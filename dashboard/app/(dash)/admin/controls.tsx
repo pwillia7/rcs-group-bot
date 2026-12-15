@@ -29,7 +29,18 @@ export function AdminSignIn() {
       <label className="sr-only" htmlFor="admin-pass">
         Admin passcode
       </label>
-      <input id="admin-pass" name="passcode" type="password" className="field" placeholder="Admin passcode" autoComplete="current-password" required />
+      <input
+        id="admin-pass"
+        name="passcode"
+        type="password"
+        className="field"
+        placeholder="Admin passcode"
+        autoComplete="one-time-code"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        required
+      />
       <button className="btn primary" disabled={pending}>
         {pending ? "Checking…" : "Sign in"}
       </button>
