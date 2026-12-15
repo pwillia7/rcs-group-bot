@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { captionArgs, fetchPicture, FONTS, readOutput, run, sh, size, stage, stageFiles, type TextBox } from "../lib/magick";
+import { captionArgs, fetchPicture, FONTS, readOutput, ensureMagick, run, sh, size, stage, stageFiles, type TextBox } from "../lib/magick";
 import { findTemplate, searchTemplates, type Slot, type Template } from "../lib/meme-templates";
 import { replyEmoji } from "../lib/models";
 import { postPicture } from "../lib/post-picture";
@@ -61,6 +61,8 @@ export default defineTool({
     let text = lines;
     let template: Template | null = null;
     const sandbox = await ctx.getSandbox();
+      const missing = await ensureMagick(sandbox);
+      if (missing) return `ImageMagick isn't working in the sandbox: ${missing}`;
     const id = `meme-${ctx.callId ?? randomUUID()}`;
     let staged: { dir: string; name: string };
     try {

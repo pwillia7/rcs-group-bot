@@ -8,12 +8,46 @@
 
 import type { SandboxSession } from "eve/sandbox";
 
-/** Fonts installed by sandbox.ts. */
+// ImageMagick (Ubuntu's IM6) and the meme fonts for the imagemagick and
+// make_meme tools. `magick` is IM7's name; here it runs IM6's
+// `convert`, so the bot's commands work either way. Anton stands in for
+// Impact (whose font file can't be redistributed); Titillium Web Black is
+// memegen.link's default.
+const FONT_DIR = "/usr/local/share/fonts/meme";
+const FONT_URLS = [
+  "https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf",
+  "https://github.com/google/fonts/raw/main/ofl/titilliumweb/TitilliumWeb-Black.ttf",
+];
+export const INSTALL_IMAGEMAGICK = [
+  "sudo apt-get update -qq",
+  "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq imagemagick fonts-dejavu-core",
+  `sudo mkdir -p ${FONT_DIR}`,
+  ...FONT_URLS.map((url) => `sudo curl -fsSL -o ${FONT_DIR}/${url.split("/").pop()} ${url}`),
+  "sudo fc-cache -f",
+  "{ command -v magick >/dev/null || sudo ln -s \"$(command -v convert)\" /usr/local/bin/magick; }",
+  "magick -version | head -1",
+].join(" && ");
+
+/**
+ * Install ImageMagick if this sandbox doesn't have it. New sandboxes start
+ * from the snapshot that has it, but a group's sandbox made before that
+ * deploy is resumed as it was ("magick: command not found", 12-15). About a
+ * minute, once per sandbox.
+ */
+export async function ensureMagick(sandbox: SandboxSession): Promise<string | null> {
+  const has = await sandbox.run({ command: `command -v magick >/dev/null && test -f ${FONT_DIR}/Anton-Regular.ttf` });
+  if (has.exitCode === 0) return null;
+  console.log("[magick] not in this sandbox yet: installing");
+  const r = await sandbox.run({ command: INSTALL_IMAGEMAGICK, signal: AbortSignal.timeout(240_000) });
+  return r.exitCode === 0 ? null : `installing ImageMagick failed: ${(r.stderr || r.stdout).trim().slice(-800)}`;
+}
+
+/** Fonts installed by INSTALL_IMAGEMAGICK. */
 export const FONTS = {
   /** Impact's open-licence lookalike: the classic meme font. */
-  impact: "/usr/local/share/fonts/meme/Anton-Regular.ttf",
+  impact: `${FONT_DIR}/Anton-Regular.ttf`,
   /** memegen.link's default ("thick"). */
-  thick: "/usr/local/share/fonts/meme/TitilliumWeb-Black.ttf",
+  thick: `${FONT_DIR}/TitilliumWeb-Black.ttf`,
   /** Everything else (comic, notosans...), and text Anton has no glyphs for. */
   plain: "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 } as const;
