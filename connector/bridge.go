@@ -477,12 +477,20 @@ func (b *Bridge) runOutbox(ctx context.Context) {
 	// a minute, less than a cookie refresh takes (2026-12-11: a reply was
 	// dropped 2 min before the session came back).
 	var popBackoff, sendBackoff time.Duration
-	// Items a stopped loop or a killed process left mid-send go first.
-	if n, err := b.store.RecoverOutbox(ctx); err != nil {
-		b.log.Warn().Err(err).Msg("recover outbox")
-	} else if n > 0 {
-		b.log.Warn().Int("items", n).Msg("recovered outbox items left mid-send")
+	// Items a stopped loop or a killed process left mid-send go first. Checked
+	// again whenever the loop is idle: a cancelled blocking pop can stay open on
+	// the Redis side for up to outboxWait and take an item pushed after this
+	// loop started (2026-12-15: the old instance took a resend 4 s after it
+	// shut down). Nothing of this loop is in flight while it is idle, and the
+	// outbox-done marks stop a recovered item that did go out from repeating.
+	recoverOrphans := func() {
+		if n, err := b.store.RecoverOutbox(ctx); err != nil {
+			b.log.Warn().Err(err).Msg("recover outbox")
+		} else if n > 0 {
+			b.log.Warn().Int("items", n).Msg("recovered outbox items left mid-send")
+		}
 	}
+	recoverOrphans()
 	// The ack must reach Redis even when the loop is stopping.
 	ack := func(raw []byte) {
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -506,6 +514,7 @@ func (b *Bridge) runOutbox(ctx context.Context) {
 		}
 		popBackoff = 0
 		if raw == nil {
+			recoverOrphans() // one LMOVE a minute while idle
 			continue
 		}
 		var item OutboxItem
