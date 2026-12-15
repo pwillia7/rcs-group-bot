@@ -23,6 +23,8 @@ export const keys = {
   qwenSlow: `${prefix}:qwen-slow`,
   /** "qwen" | "claude": backend of the latest model output, for the reply's emoji. */
   lastBackend: `${prefix}:last-backend`,
+  /** Recent chat model calls: { at, backend, why }, newest first (models.ts); the turn log reads it. */
+  backendLog: `${prefix}:backend-log`,
   state: `${prefix}:state`,
   heartbeat: `${prefix}:heartbeat`,
   recent: (conversationId: string) => `${prefix}:recent:${conversationId}`,

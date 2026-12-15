@@ -178,6 +178,8 @@ textarea.field { resize: vertical; width: 100%; }
   min-height: 40px; padding: 0 16px; border: 1px solid var(--rule-strong); background: none; cursor: pointer;
   font: 500 15px/1 var(--font-nerv-display); letter-spacing: 0.08em; text-transform: uppercase;
 }
+/* Oswald's capitals sit high in its line box; trim it to the caps so labels center. */
+.btn { text-box: trim-both cap alphabetic; }
 .btn:hover { border-color: var(--accent); color: var(--accent); }
 .btn.primary { background: var(--accent); color: #000; border-color: var(--accent); }
 .btn.primary:hover { background: #ffad33; color: #000; }
@@ -262,7 +264,7 @@ details[open] > summary::before { content: "−"; }
 
 .link-list { list-style: none; margin: 0; padding: 0; display: grid; max-width: 980px; }
 .link-list li { display: grid; gap: 4px; padding: 14px 0; border-bottom: 1px solid var(--rule); }
-.link-site { font: 500 18px/1.2 var(--font-nerv-display); letter-spacing: 0.04em; text-decoration: none; color: var(--accent); }
+.link-site { font: 13px/1.2 var(--font-nerv-mono); color: var(--dim); }
 .link-url { font-size: 13px; color: var(--data); overflow-wrap: anywhere; text-decoration: none; }
 .link-list p { font-family: var(--font-prose); font-size: 15px; }
 .link-list p.dim { font-family: inherit; font-size: 14px; }
@@ -333,3 +335,8 @@ details[open] > summary::before { content: "−"; }
 .glance [aria-hidden] .text-nerv-black { color: var(--ink); }
 .glance [aria-hidden] .grid:has(> .text-right) { grid-template-columns: 72px minmax(0, 1fr) auto; column-gap: 10px; }
 .glance [aria-hidden] .text-right { white-space: nowrap; font-size: 11px !important; }
+.link-title { font: 500 19px/1.25 var(--font-nerv-display); letter-spacing: 0.03em; text-decoration: none; color: var(--accent); overflow-wrap: anywhere; }
+.link-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.link-list p.link-desc { color: var(--dim); font-size: 14px; }
+.dim.block { display: block; margin-top: 2px; font-size: 13px; white-space: normal; }
+a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }

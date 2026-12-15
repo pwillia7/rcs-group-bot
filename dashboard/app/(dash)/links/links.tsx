@@ -5,7 +5,7 @@ import { SearchIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
-export type LinkView = { url: string; from: string; when: string; day: string; context: string };
+export type LinkView = { url: string; from: string; when: string; day: string; context: string; title?: string; description?: string; site?: string };
 
 const site = (url: string) => {
   try {
@@ -18,7 +18,9 @@ const site = (url: string) => {
 export function LinkList({ links }: { links: LinkView[] }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const shown = q ? links.filter((l) => `${l.url} ${l.from} ${l.context}`.toLowerCase().includes(q)) : links;
+  const shown = q
+    ? links.filter((l) => `${l.title ?? ""} ${l.description ?? ""} ${l.site ?? ""} ${l.url} ${l.from} ${l.context}`.toLowerCase().includes(q))
+    : links;
   return (
     <>
       <div className="toolbar">
@@ -37,12 +39,16 @@ export function LinkList({ links }: { links: LinkView[] }) {
       <ul className="link-list">
         {shown.map((l) => (
           <li key={`${l.day}:${l.url}`}>
-            <a href={l.url} target="_blank" rel="noreferrer" className="link-site">
-              {site(l.url)}
+            <span className="link-site">{l.site ?? site(l.url)}</span>
+            <a href={l.url} target="_blank" rel="noreferrer" className="link-title">
+              {l.title ?? l.url}
             </a>
-            <a href={l.url} target="_blank" rel="noreferrer" className="link-url mono">
-              {l.url}
-            </a>
+            {l.description && <p className="link-desc">{l.description}</p>}
+            {l.title && (
+              <a href={l.url} target="_blank" rel="noreferrer" className="link-url mono" tabIndex={-1}>
+                {l.url}
+              </a>
+            )}
             {l.context && <p>{l.context}</p>}
             <p className="dim">
               {l.from} · <Link href={`/journal/${l.day}`}>{l.when}</Link>

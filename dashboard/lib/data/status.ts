@@ -1,7 +1,7 @@
 // The bot's live state, from keys it (and its connector) already keep in
 // Redis: nothing here calls the bot or Qwen, so looking at the dashboard never
-// wakes a self-hosted model. Cached for 15 s across all visitors, so the
-// page costs at most ~4 Redis round trips a minute however many have it open.
+// wakes a self-hosted model. Cached for 10 s across all visitors, so the
+// page costs at most ~6 Redis round trips a minute however many have it open.
 
 import { cacheLife, cacheTag } from "next/cache";
 
@@ -49,7 +49,7 @@ function today(): string {
 export async function readStatus(): Promise<Status> {
   "use cache: remote";
   cacheTag(TAGS.status);
-  cacheLife({ stale: 15, revalidate: 15, expire: 60 });
+  cacheLife({ stale: 10, revalidate: 10, expire: 60 });
   const r = readRedis();
   const p = PREFIX;
   const log = `${p}:chatlog:${CONVERSATION}:${today()}`;

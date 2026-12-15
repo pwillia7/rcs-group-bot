@@ -19,8 +19,8 @@ export const metadata: Metadata = { title: "Status" };
 export default function Page() {
   return (
     <>
-      <PageHead title="Status" summary="How the bot is doing right now. Updates every 30 seconds while this page is open." />
-      <AutoRefresh seconds={30} />
+      <PageHead title="Status" summary="How the bot is doing right now. Updates every 10 seconds while this page is open." />
+      <AutoRefresh seconds={10} />
       <Suspense fallback={<Loading lines={6} />}>
         <Gate next="/status">
           <Content />

@@ -19,11 +19,31 @@ export const FALLBACK_MODEL = process.env.FALLBACK_MODEL ?? "anthropic/claude-so
 export { BACKEND_EMOJI, BOT_MARKERS, isBotText, stripBotMarker } from "./bot-marker";
 
 /** Backend that produced the latest model output (one chat, turns run one at a time). */
-async function recordBackend(backend: Backend): Promise<void> {
+export type BackendCall = { at: number; backend: Backend; why: string };
+
+/**
+ * Record who wrote the latest output (for the reply emoji) and log the call
+ * with the reason, so the turn log shows which calls Claude really answered:
+ * a Qwen call that falls back still runs under the Qwen model id.
+ */
+async function recordBackend(backend: Backend, why: string): Promise<void> {
   try {
-    await redis().set(keys.lastBackend, backend, { ex: 86_400 });
+    const r = redis();
+    const call: BackendCall = { at: Date.now(), backend, why };
+    await Promise.all([r.set(keys.lastBackend, backend, { ex: 86_400 }), r.lpush(keys.backendLog, JSON.stringify(call))]);
+    await r.ltrim(keys.backendLog, 0, 399);
   } catch {
     // best effort: the reply then gets the default marker
+  }
+}
+
+/** Why the qwen-slow flag is up (a missed first-token deadline). */
+async function slowReason(): Promise<string | null> {
+  try {
+    const v = await redis().get<string | number>(keys.qwenSlow);
+    return v == null ? null : "qwen-slow flag: missed deadline";
+  } catch {
+    return null;
   }
 }
 
@@ -117,7 +137,11 @@ export async function pickBackend(): Promise<Backend> {
   const mode = await getModelMode();
   if (mode === "claude") return "claude";
   if (mode === "qwen") return "qwen";
-  if (await qwenSlow()) return "claude";
+  const slow = await slowReason();
+  if (slow) {
+    console.log(`[models] turn starts on gateway: ${slow}`);
+    return "claude";
+  }
   return (await qwenHealthy()) ? "qwen" : "claude";
 }
 
@@ -212,43 +236,56 @@ export async function qwenStreamWithDeadline(
 const fallbackToGateway: LanguageModelMiddleware = {
   specificationVersion: "v4",
   wrapGenerate: async ({ doGenerate, params }) => {
-    if (await qwenSlow()) return gatewayGenerate(params);
+    const slow = await slowReason();
+    if (slow) {
+      console.log(`[models] call on gateway: ${slow}`);
+      return gatewayGenerate(params, slow);
+    }
     try {
       const result = await doGenerate();
-      await recordBackend("qwen");
+      await recordBackend("qwen", "qwen");
       return result;
     } catch (error) {
       if (params.abortSignal?.aborted) throw error;
       console.warn("[models] qwen generate failed; falling back to gateway", error);
-      return gatewayGenerate(params);
+      return gatewayGenerate(params, `qwen failed: ${errorText(error)}`);
     }
   },
   wrapStream: async ({ model, params }) => {
-    if (await qwenSlow()) return gatewayStream(params);
+    const slow = await slowReason();
+    if (slow) {
+      console.log(`[models] call on gateway: ${slow}`);
+      return gatewayStream(params, slow);
+    }
     try {
       const result = await qwenStreamWithDeadline(model, params);
-      await recordBackend("qwen");
+      await recordBackend("qwen", "qwen");
       return result;
     } catch (error) {
       if (params.abortSignal?.aborted) throw error;
+      let why: string;
       if (error instanceof QwenFirstTokenTimeout) {
         console.warn(`[models] ${error.message}; falling back to gateway for ${QWEN_SLOW_TTL_S}s`);
         await markQwenSlow();
+        why = `no first token in ${Math.round(QWEN_FIRST_TOKEN_TIMEOUT_MS / 1000)} s`;
       } else {
         console.warn("[models] qwen stream failed; falling back to gateway", error);
+        why = `qwen failed: ${errorText(error)}`;
       }
-      return gatewayStream(params);
+      return gatewayStream(params, why);
     }
   },
 };
 
+const errorText = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 120);
+
 type CallParams = Parameters<NonNullable<LanguageModelMiddleware["wrapStream"]>>[0]["params"];
-async function gatewayGenerate(params: CallParams) {
-  await recordBackend("claude");
+async function gatewayGenerate(params: CallParams, why: string) {
+  await recordBackend("claude", why);
   return gateway(FALLBACK_MODEL).doGenerate(params);
 }
-async function gatewayStream(params: CallParams) {
-  await recordBackend("claude");
+async function gatewayStream(params: CallParams, why: string) {
+  await recordBackend("claude", why);
   return gateway(FALLBACK_MODEL).doStream(params);
 }
 
@@ -261,6 +298,12 @@ export function qwenModel() {
   return wrapLanguageModel({ model: qwenProvider(QWEN_MODEL), middleware: fallbackToGateway });
 }
 
+/** Why a turn picked Claude at its start (pickBackend), as best it can be told afterwards. */
+async function claudeTurnReason(): Promise<string> {
+  if ((await getModelMode()) === "claude") return "model mode: claude";
+  return (await slowReason()) ?? "turn started while Qwen was down or the GPU busy elsewhere";
+}
+
 /** Claude for chat turns; records the backend so replies get Claude's emoji. */
 export function claudeModel() {
   return wrapLanguageModel({
@@ -268,11 +311,11 @@ export function claudeModel() {
     middleware: {
       specificationVersion: "v4",
       wrapGenerate: async ({ doGenerate }) => {
-        await recordBackend("claude");
+        await recordBackend("claude", await claudeTurnReason());
         return doGenerate();
       },
       wrapStream: async ({ doStream }) => {
-        await recordBackend("claude");
+        await recordBackend("claude", await claudeTurnReason());
         return doStream();
       },
     },

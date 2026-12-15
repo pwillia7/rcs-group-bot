@@ -1,6 +1,7 @@
 import { calls, deliveries, runs, turn } from "eve/events";
 import { defineHook } from "eve/hooks";
 
+import type { BackendCall } from "../lib/models";
 import { keys, redis } from "../lib/redis";
 
 export type TurnLog = {
@@ -12,7 +13,12 @@ export type TurnLog = {
   prompt: string;
   outcome: string;
   ms: number;
+  /** Configured model ids. A Qwen call that fell back still shows as Qwen here; see answered. */
   models: string[];
+  /** Who really wrote each model call's output (compaction summaries aren't counted). */
+  answered?: { qwen: number; claude: number };
+  /** Why calls went to Claude, when any did. */
+  claudeWhy?: string[];
   tools: string[];
   tokens: { input: number; output: number; cached: number };
   costUsd?: number;
@@ -57,6 +63,15 @@ export default defineHook({
           ...(priced ? { costUsd: Math.round(cost * 1e5) / 1e5 } : {}),
         };
         const r = redis();
+        if (Number.isFinite(start)) {
+          const recent = (await r.lrange<BackendCall | string>(keys.backendLog, 0, 199)).map((c) => (typeof c === "string" ? (JSON.parse(c) as BackendCall) : c));
+          const mine = recent.filter((c) => c.at >= start && c.at <= end);
+          if (mine.length) {
+            entry.answered = { qwen: mine.filter((c) => c.backend === "qwen").length, claude: mine.filter((c) => c.backend === "claude").length };
+            const why = [...new Set(mine.filter((c) => c.backend === "claude").map((c) => c.why))];
+            if (why.length) entry.claudeWhy = why;
+          }
+        }
         await r.lpush(keys.turnLog, JSON.stringify(entry));
         await r.ltrim(keys.turnLog, 0, KEEP - 1);
       } catch (err) {

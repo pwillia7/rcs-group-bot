@@ -32,11 +32,16 @@ function tools(names: string[]): string {
   return [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(", ");
 }
 
+const answeredBy = (a: { qwen: number; claude: number }) =>
+  [a.qwen ? `Qwen${a.qwen > 1 ? ` ×${a.qwen}` : ""}` : "", a.claude ? `Claude${a.claude > 1 ? ` ×${a.claude}` : ""}` : ""].filter(Boolean).join(" + ") || "—";
+
 async function Content() {
   const turns = await readTurns();
   if (!turns.length) return <p className="empty">No turns logged yet. They start with the next deploy.</p>;
   const day = turns.filter((t) => t.at > Date.now() - 86_400_000);
-  const claude = day.filter((t) => t.models.some((m) => !/qwen/i.test(m)));
+  // answered counts real fallbacks; models alone also lists compaction's Claude summary.
+  const usedClaude = (t: TurnLog) => (t.answered ? t.answered.claude > 0 : t.models.some((m) => !/qwen/i.test(m)));
+  const claude = day.filter(usedClaude);
   const cost = day.reduce((a, t) => a + (t.costUsd ?? 0), 0);
   const median = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : 0);
   return (
@@ -92,7 +97,10 @@ async function Content() {
                     {t.prompt || <span className="dim">(no text)</span>}
                     {t.outcome !== "completed" && <span className="state bad"> {t.outcome}</span>}
                   </td>
-                  <td className="nowrap">{t.models.map(model).join(" → ") || "—"}</td>
+                  <td className="nowrap">
+                    {t.answered ? answeredBy(t.answered) : t.models.map(model).join(" → ") || "—"}
+                    {t.claudeWhy?.length ? <span className="dim block">{t.claudeWhy.join("; ")}</span> : null}
+                  </td>
                   <td className="mono nowrap">{secs(t.ms)}</td>
                   <td className="tools">{tools(t.tools) || <span className="dim">—</span>}</td>
                   <td className="mono num nowrap">

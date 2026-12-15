@@ -14,6 +14,9 @@ export type TurnLog = {
   outcome: string;
   ms: number;
   models: string[];
+  /** Who really wrote each call (from 12-15; older entries only have models). */
+  answered?: { qwen: number; claude: number };
+  claudeWhy?: string[];
   tools: string[];
   tokens: { input: number; output: number; cached: number };
   costUsd?: number;
