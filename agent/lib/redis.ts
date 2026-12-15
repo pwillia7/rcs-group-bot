@@ -1,5 +1,9 @@
 import { Redis } from "@upstash/redis";
 
+import { stripBotMarker } from "./bot-marker";
+// Circular (chatlog imports this file), but only used inside functions, so safe in eve's single bundle.
+import { logEntry } from "./chatlog";
+
 // Upstash via the Vercel Marketplace sets KV_REST_API_*; plain Upstash uses UPSTASH_REDIS_REST_*.
 let client: Redis | undefined;
 export function redis(): Redis {
@@ -38,6 +42,12 @@ export const keys = {
   openRequest: (conversationId: string) => `${prefix}:open-request:${conversationId}`,
   /** Set by send_gif: the GIF is the reply, so the turn's closing text is dropped. */
   gifSent: (conversationId: string) => `${prefix}:gif-sent:${conversationId}`,
+  /** The group chat, one list per local day (lib/chatlog.ts). */
+  chatlog: (conversationId: string, day: string) => `${prefix}:chatlog:${conversationId}:${day}`,
+  /** Daily journal entries (lib/journal.ts): day -> entry. */
+  journal: (conversationId: string) => `${prefix}:journal:${conversationId}`,
+  /** The last 500 turns (hooks/turn-log.ts), newest first: JSON TurnLog entries for the dashboard. */
+  turnLog: `${prefix}:turn-log`,
 };
 
 export type OutboxItem = {
@@ -60,4 +70,15 @@ export type ConnectorState = { state: string; reason?: string; at: number };
 
 export async function pushOutbox(item: OutboxItem): Promise<void> {
   await redis().lpush(keys.outbox, JSON.stringify(item));
+  // The connector drops the bot's own messages when they come back from the
+  // phone, so the chat log (lib/chatlog.ts) records them here, as they're sent.
+  if ((!item.kind || item.kind === "text") && (item.text || item.mediaUrl)) {
+    await logEntry(item.conversationId, {
+      ts: Date.now(),
+      from: "bot",
+      bot: true,
+      text: stripBotMarker(item.text ?? ""),
+      ...(item.mediaUrl ? { media: ["media"] } : {}),
+    }).catch((err) => console.warn("[outbox] chat log failed", err));
+  }
 }

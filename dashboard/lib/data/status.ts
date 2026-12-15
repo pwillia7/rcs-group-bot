@@ -1,0 +1,88 @@
+// The bot's live state, from keys it (and its connector) already keep in
+// Redis: nothing here calls the bot or Qwen, so looking at the dashboard never
+// wakes a self-hosted model. Cached for 15 s across all visitors, so the
+// page costs at most ~4 Redis round trips a minute however many have it open.
+
+import { cacheLife, cacheTag } from "next/cache";
+
+import { CONVERSATION, PREFIX, readRedis } from "./clients";
+import { TAGS } from "./tags";
+
+export type Reminder = { id: string; conversationId: string; text: string; by: string; dueAt: number; repeat: string };
+export type Poll = {
+  id: string;
+  question: string;
+  options: { letter: string; label: string }[];
+  votes: Record<string, number>;
+  closed: boolean;
+  createdAt: number;
+};
+export type Status = {
+  at: number;
+  connector: { state: string; reason?: string; since?: number; heartbeat?: number };
+  mode: string;
+  lastBackend: string | null;
+  qwenStandIn: boolean;
+  today: { messages: number; last?: { from: string; ts: number } };
+  reminders: Reminder[];
+  polls: Poll[];
+};
+
+const parse = <T>(v: T | string | null): T | null =>
+  v == null
+    ? null
+    : typeof v === "string"
+      ? (() => {
+          try {
+            return JSON.parse(v) as T;
+          } catch {
+            return v as T;
+          }
+        })()
+      : v;
+
+function today(): string {
+  const tz = process.env.BOT_TIMEZONE ?? "America/Chicago";
+  return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+
+export async function readStatus(): Promise<Status> {
+  "use cache: remote";
+  cacheTag(TAGS.status);
+  cacheLife({ stale: 15, revalidate: 15, expire: 60 });
+  const r = readRedis();
+  const p = PREFIX;
+  const log = `${p}:chatlog:${CONVERSATION}:${today()}`;
+  const [[state, heartbeat, mode, lastBackend, qwenSlow], count, last, reminders, polls] = await Promise.all([
+    r.mget<[unknown, unknown, unknown, unknown, unknown]>(
+      `${p}:state`,
+      `${p}:heartbeat`,
+      `${p}:model-mode`,
+      `${p}:last-backend`,
+      `${p}:qwen-slow`,
+    ),
+    r.llen(log),
+    r.lindex(log, -1),
+    r.zrange<unknown[]>(`${p}:reminders`, Date.now(), "+inf", { byScore: true, offset: 0, count: 20 }),
+    r.hgetall<Record<string, unknown>>(`${p}:polls:${CONVERSATION}`),
+  ]);
+  const st = parse<{ state: string; reason?: string; at?: number }>(state as string);
+  const lastEntry = parse<{ from: string; ts: number }>(last as string);
+  return {
+    at: Date.now(),
+    connector: {
+      state: st?.state ?? "unknown",
+      reason: st?.reason,
+      since: st?.at ? st.at * 1000 : undefined,
+      heartbeat: heartbeat ? Number(heartbeat) * 1000 : undefined,
+    },
+    mode: typeof mode === "string" ? mode : "auto",
+    lastBackend: typeof lastBackend === "string" ? lastBackend : null,
+    qwenStandIn: qwenSlow != null,
+    today: { messages: count, last: lastEntry ?? undefined },
+    reminders: reminders.map((m) => parse<Reminder>(m as string)).filter((x): x is Reminder => !!x && x.conversationId === CONVERSATION),
+    polls: Object.values(polls ?? {})
+      .map((v) => parse<Poll>(v as string))
+      .filter((x): x is Poll => !!x && !x.closed),
+  };
+}

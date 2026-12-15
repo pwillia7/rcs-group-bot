@@ -1,0 +1,67 @@
+import { calls, deliveries, runs, turn } from "eve/events";
+import { defineHook } from "eve/hooks";
+
+import { keys, redis } from "../lib/redis";
+
+export type TurnLog = {
+  turnId: string;
+  at: number;
+  /** What started it: "chat", "schedule" or another channel kind. */
+  channel: string;
+  /** The first line of the message that started it, trimmed. */
+  prompt: string;
+  outcome: string;
+  ms: number;
+  models: string[];
+  tools: string[];
+  tokens: { input: number; output: number; cached: number };
+  costUsd?: number;
+};
+
+const KEEP = 500;
+
+/**
+ * One line per settled turn for the dashboard's turn log: which model(s)
+ * answered, how long it took, the tools it called and the tokens it used.
+ * Read from the session view the hook already has, one LPUSH; never throws.
+ */
+export default defineHook({
+  events: {
+    async "turn.settled"(event, ctx) {
+      try {
+        const turnId = event.data.turnId;
+        const t = turn(ctx.view, turnId);
+        const modelRuns = runs(ctx.view, { turnId });
+        const toolCalls = calls(ctx.view, { kind: "tool", turnId }).filter((c) => !c.hidden);
+        const first = deliveries(ctx.view).find((d) => d.turnId === turnId);
+        const text = first?.parts?.find((p) => p.kind === "text");
+        let input = 0, output = 0, cached = 0, cost = 0, priced = false;
+        for (const r of modelRuns) {
+          input += r.usage?.inputTokens ?? 0;
+          output += r.usage?.outputTokens ?? 0;
+          cached += r.usage?.cacheReadTokens ?? 0;
+          if (r.usage?.costUsd != null) (cost += r.usage.costUsd), (priced = true);
+        }
+        const start = t?.startedAt ? Date.parse(t.startedAt) : NaN;
+        const end = t?.endedAt ? Date.parse(t.endedAt) : Date.now();
+        const entry: TurnLog = {
+          turnId,
+          at: end,
+          channel: ctx.channel.kind === "schedule" ? "schedule" : "chat",
+          prompt: text && "text" in text ? text.text.split("\n")[0].slice(0, 160) : "",
+          outcome: event.data.outcome,
+          ms: Number.isFinite(start) ? end - start : 0,
+          models: [...new Set(modelRuns.map((r) => r.modelId).filter((m): m is string => !!m))],
+          tools: toolCalls.map((c) => c.name),
+          tokens: { input, output, cached },
+          ...(priced ? { costUsd: Math.round(cost * 1e5) / 1e5 } : {}),
+        };
+        const r = redis();
+        await r.lpush(keys.turnLog, JSON.stringify(entry));
+        await r.ltrim(keys.turnLog, 0, KEEP - 1);
+      } catch (err) {
+        console.warn("turn-log:", err);
+      }
+    },
+  },
+});

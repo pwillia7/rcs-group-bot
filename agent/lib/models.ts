@@ -3,7 +3,8 @@ import { gateway, wrapLanguageModel, type LanguageModelMiddleware } from "ai";
 
 import { keys, redis } from "./redis";
 
-export type Backend = "qwen" | "claude";
+import { BACKEND_EMOJI, type Backend } from "./bot-marker";
+export type { Backend } from "./bot-marker";
 export type ModelMode = "auto" | Backend;
 
 const QWEN_BASE_URL = (process.env.QWEN_BASE_URL ?? "").replace(/\/+$/, "");
@@ -15,25 +16,7 @@ export function modelLabel(backend: Backend): string {
 }
 export const FALLBACK_MODEL = process.env.FALLBACK_MODEL ?? "anthropic/claude-sonnet-5.5";
 
-/**
- * Each model reply is marked with its backend's emoji so the group can tell who
- * is talking. Non-model messages (reminders, polls, commands) keep the
- * connector's 🤖. The connector must treat every emoji here as a bot marker
- * (BOT_PREFIX + BOT_EXTRA_MARKERS) so it doesn't forward the bot's own messages
- * or add a second prefix.
- */
-export const BACKEND_EMOJI: Record<Backend, string> = {
-  qwen: process.env.QWEN_EMOJI ?? "🦙",
-  claude: process.env.CLAUDE_EMOJI ?? "🤖",
-};
-export const BOT_MARKERS = [...new Set(["🤖", ...Object.values(BACKEND_EMOJI)])];
-export const isBotText = (text: string) => BOT_MARKERS.some((m) => text.trimStart().startsWith(m));
-/** Drop a marker the model wrote itself, so a reply never shows two. */
-export function stripBotMarker(text: string): string {
-  const t = text.trimStart();
-  const m = BOT_MARKERS.find((m) => t.startsWith(m));
-  return m ? t.slice(m.length).trimStart() : text;
-}
+export { BACKEND_EMOJI, BOT_MARKERS, isBotText, stripBotMarker } from "./bot-marker";
 
 /** Backend that produced the latest model output (one chat, turns run one at a time). */
 async function recordBackend(backend: Backend): Promise<void> {
@@ -267,6 +250,11 @@ async function gatewayGenerate(params: CallParams) {
 async function gatewayStream(params: CallParams) {
   await recordBackend("claude");
   return gateway(FALLBACK_MODEL).doStream(params);
+}
+
+/** Qwen without the gateway fallback, for one-off jobs (the journal) that pick their own fallback. */
+export function qwenPlainModel() {
+  return qwenProvider(QWEN_MODEL);
 }
 
 export function qwenModel() {

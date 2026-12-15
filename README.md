@@ -56,6 +56,7 @@ It takes about 30–45 minutes. If you'd rather do it yourself, `SETUP.md` works
 - **Send GIFs** ("bot send a gif of Michael Scott saying no"), as real animated attachments. No API key: it searches Tenor (then Giphy), or sends any GIF link it finds on the web.
 - **Run polls** ("bot start a poll: Friday or Saturday?"). People vote by just texting the letter ("B"), can add options ("add Sunday"), and see results with "poll status".
 - **Post a daily "stupid quote"** dug up from the chat's past (optional, 9 AM).
+- **Keep a dashboard** (optional): a private website with the bot's status, every answer it gave and what it cost, a daily journal of the chat with the links people shared, and read-only copies of its memory and instructions. See [`dashboard/`](dashboard/README.md).
 - **Add features to itself.** "bot, add a tool that tracks who owes who money" makes the bot write the code and open a draft pull request on your GitHub repo. Nothing changes until the owner reviews and merges it.
 
 ## Using it in the chat
@@ -75,6 +76,7 @@ The bot answers a message when it **starts with "bot"**, or "hey bot", "ok bot",
 - **AI replies:** pay as you go through [Vercel AI Gateway](https://vercel.com/ai-gateway). With the default model (Claude Sonnet 5.5) a typical reply costs about **1–2 cents**, and a web search adds about $0.007.
 - **Vercel Blob:** the free tier is plenty.
 - **Upstash Redis:** the connector's idle loops use about 375K commands a month, and chat adds a little more. That fits under the free tier's 500K, but when the free tier hits its cap *every* command fails and the bot goes offline until the month resets. Pay as You Go ($0.20 per 100K commands, under $1/month here) removes the cap.
+- **Dashboard (optional):** a second Vercel project on the same plan. The journal costs about a cent a day on Claude Haiku, or nothing on your own Qwen.
 - **Optional:** run replies on your own gaming PC (24 GB of GPU memory) with a local Qwen model, and AI replies become free whenever the PC is on.
 
 ## Privacy: what the bot sees and stores
@@ -82,6 +84,7 @@ The bot answers a message when it **starts with "bot"**, or "hey bot", "ok bot",
 - **One chat only.** The connector reads only the conversation(s) you list in `ALLOWED_CONVERSATIONS`. Everything else on the phone is dropped on the spot, never logged and never sent anywhere.
 - **What goes to the AI:** messages addressed to the bot, up to 40 messages posted since it last replied (for context), and up to 4 recent photos. They're sent to your model provider (Anthropic via Vercel AI Gateway, or your own PC).
 - **What's stored:** recent un-addressed messages and photos are kept in your Redis for up to 3 days as context, then deleted. The bot's conversation history and its notes document live in your Vercel project. The Google session is stored encrypted.
+- **The chat log (optional, off by default).** With `CHAT_LOG=on` for the [dashboard](dashboard/)'s journal, every message in the chat is kept in your Redis for 90 days (`CHAT_LOG_DAYS`), and each day's messages go to the journal model once. Turn it on only if the group agrees.
 - **It's all yours.** Every piece runs in your own Vercel, Upstash and GitHub accounts. Nothing goes to the authors of this project.
 - The bot's messages appear as sent by the phone's owner (with the 🤖 prefix), because they are.
 
@@ -189,6 +192,7 @@ To change a PR that's still open ("bot, in that PR make it 9AM"), the `pr_editor
 | `connector/` | Go daemon built on [libgm](https://github.com/mautrix/gmessages): holds the phone session, forwards the allowed chat, sends replies |
 | `desktop/gm-cookies/` | Optional Windows helper that reconnects Google automatically |
 | `desktop/qwen-bot/` | Optional local model on a Windows GPU PC (llama.cpp) |
+| `dashboard/` | Optional private website: status, turn log, daily journal, links, stats, the bot's memory and prompt ([README](dashboard/README.md), `/setup-dashboard`) |
 | `SETUP.md` | Setup guide, for an AI agent or you |
 | `.env.example` | Every setting, explained |
 | `vercel.json` | Runs the connector as a Vercel Daemon |

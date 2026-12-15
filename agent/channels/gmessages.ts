@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { defineChannel, POST } from "eve/channels";
 
+import { logEntry } from "../lib/chatlog";
 import { getModelMode, isBotText, modelLabel, stripBotMarker, pickBackend, qwenHealthy, qwenSlow, replyEmoji, setModelMode, type ModelMode } from "../lib/models";
 import { keys, pushOutbox, redis, type ConnectorState } from "../lib/redis";
 import { toRcsText } from "../lib/rcs-format";
@@ -265,6 +266,13 @@ export default defineChannel<State>({
       if (evt.type === "reaction" && evt.conversationId && evt.reaction) {
         // Feedback on something the bot sent. Context for the next mention, never a turn of its own.
         await rememberLine(evt.conversationId, reactionLine(evt));
+        await logEntry(evt.conversationId, {
+          ts: evt.timestamp ?? Date.now(),
+          from: evt.sender?.name || "Someone",
+          ...(evt.sender?.isMe ? { me: true } : {}),
+          text: (evt.text ?? "").slice(0, 300),
+          reaction: evt.reaction,
+        }).catch((err) => console.warn("[gmessages] chat log failed", err));
         return new Response(null, { status: 202 });
       }
       if (evt.type !== "message" || !evt.conversationId || !evt.messageId) {
@@ -275,6 +283,16 @@ export default defineChannel<State>({
       const text = (evt.text ?? "").trim();
       const line = formatLine(evt);
       const triggered = TRIGGER.test(text) || text.startsWith("/");
+
+      // The day's log for the dashboard's journal (lib/chatlog.ts). The bot's own
+      // messages never get here (the connector drops them); pushOutbox logs those.
+      await logEntry(conv, {
+        ts: evt.timestamp ?? Date.now(),
+        from: evt.sender?.name || "Someone",
+        ...(evt.sender?.isMe ? { me: true } : {}),
+        text,
+        ...(evt.attachments?.length ? { media: evt.attachments } : {}),
+      }).catch((err) => console.warn("[gmessages] chat log failed", err));
 
       // Poll intents (vote / add / status / close) are handled without the model and stay silent
       // unless the message clearly matches. Skip the bot's own messages and slash commands.
