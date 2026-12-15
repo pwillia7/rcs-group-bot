@@ -34,8 +34,15 @@ type Store interface {
 	// Pending: inbound messages that couldn't be forwarded yet (e.g. Google
 	// rejected the session mid-message); retried once the connection is healthy.
 	PushPending(ctx context.Context, item []byte) error
-	PopPending(ctx context.Context) ([]byte, error)                       // nil, nil when empty
+	PopPending(ctx context.Context) ([]byte, error) // nil, nil when empty
+	// PopOutbox moves the next item onto a processing list rather than taking
+	// it, so an item popped as a restart cancels the wait isn't lost: Redis can
+	// hand it over just as the client gives up (2026-12-15: a finished video).
+	// AckOutbox removes it once it is sent, requeued or dropped, and
+	// RecoverOutbox puts anything left there back at the front of the queue.
 	PopOutbox(ctx context.Context, timeout time.Duration) ([]byte, error) // nil, nil on timeout
+	AckOutbox(ctx context.Context, item []byte) error
+	RecoverOutbox(ctx context.Context) (int, error)
 	PushOutbox(ctx context.Context, item []byte) error
 	// SetKey writes <prefix>:<suffix> (ttl 0 = no expiry). Used for heartbeat,
 	// state, and RPC replies the agent polls for.
@@ -163,13 +170,33 @@ func (r *redisStore) PopPending(ctx context.Context) ([]byte, error) {
 }
 
 func (r *redisStore) PopOutbox(ctx context.Context, timeout time.Duration) ([]byte, error) {
-	res, err := r.rdb.BRPop(ctx, timeout, r.k("outbox")).Result()
+	res, err := r.rdb.BLMove(ctx, r.k("outbox"), r.k("outbox-processing"), "RIGHT", "LEFT", timeout).Result()
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
-	return []byte(res[1]), nil
+	return []byte(res), nil
+}
+
+func (r *redisStore) AckOutbox(ctx context.Context, item []byte) error {
+	return r.rdb.LRem(ctx, r.k("outbox-processing"), 1, item).Err()
+}
+
+// RecoverOutbox moves items left on the processing list back to the pop end
+// of the outbox, oldest first. The outbox-done marks keep a recovered item
+// that was in fact sent from going out twice.
+func (r *redisStore) RecoverOutbox(ctx context.Context) (int, error) {
+	n := 0
+	for {
+		_, err := r.rdb.LMove(ctx, r.k("outbox-processing"), r.k("outbox"), "RIGHT", "RIGHT").Result()
+		if errors.Is(err, redis.Nil) {
+			return n, nil
+		} else if err != nil {
+			return n, err
+		}
+		n++
+	}
 }
 
 func (r *redisStore) PushOutbox(ctx context.Context, item []byte) error {
@@ -318,6 +345,11 @@ func (l *localStore) PopOutbox(ctx context.Context, timeout time.Duration) ([]by
 		return nil, ctx.Err()
 	}
 }
+
+// The local store's channel hands items over in-process, so nothing is in
+// flight between processes to recover.
+func (l *localStore) AckOutbox(context.Context, []byte) error    { return nil }
+func (l *localStore) RecoverOutbox(context.Context) (int, error) { return 0, nil }
 
 func (l *localStore) PushOutbox(_ context.Context, item []byte) error {
 	select {

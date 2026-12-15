@@ -477,6 +477,20 @@ func (b *Bridge) runOutbox(ctx context.Context) {
 	// a minute, less than a cookie refresh takes (2026-12-11: a reply was
 	// dropped 2 min before the session came back).
 	var popBackoff, sendBackoff time.Duration
+	// Items a stopped loop or a killed process left mid-send go first.
+	if n, err := b.store.RecoverOutbox(ctx); err != nil {
+		b.log.Warn().Err(err).Msg("recover outbox")
+	} else if n > 0 {
+		b.log.Warn().Int("items", n).Msg("recovered outbox items left mid-send")
+	}
+	// The ack must reach Redis even when the loop is stopping.
+	ack := func(raw []byte) {
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := b.store.AckOutbox(actx, raw); err != nil {
+			b.log.Warn().Err(err).Msg("outbox ack")
+		}
+	}
 	for ctx.Err() == nil {
 		raw, err := b.store.PopOutbox(ctx, outboxWait)
 		if err != nil {
@@ -497,11 +511,15 @@ func (b *Bridge) runOutbox(ctx context.Context) {
 		var item OutboxItem
 		if err := json.Unmarshal(raw, &item); err != nil {
 			b.log.Warn().Err(err).Msg("bad outbox item")
+			ack(raw)
 			continue
 		}
-		if err := b.deliver(ctx, &item); err != nil {
+		err = b.deliver(ctx, &item)
+		if err != nil {
 			b.log.Err(err).Str("id", item.ID).Str("conversation_id", item.ConversationID).Int("tries", item.Tries+1).Msg("send failed")
-			if b.requeue(ctx, item, err) {
+			requeued := b.requeue(ctx, item, err)
+			ack(raw) // after the requeue, so the item is always on one list or the other
+			if requeued {
 				// Everything else fails too while the session is down: pause the loop
 				// instead of spinning on the same item.
 				sendBackoff = nextBackoff(sendBackoff)
@@ -511,6 +529,7 @@ func (b *Bridge) runOutbox(ctx context.Context) {
 				}
 			}
 		} else {
+			ack(raw)
 			sendBackoff = 0
 		}
 	}
