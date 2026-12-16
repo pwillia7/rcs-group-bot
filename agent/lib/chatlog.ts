@@ -2,7 +2,7 @@
 // (lib/journal.ts writes a summary of each day; dashboard/ shows it).
 // Every message the connector forwards is appended here, the bot's own
 // replies and reactions included: one Redis list per day in the group's time
-// zone, kept LOG_DAYS days. Two commands per message.
+// zone, kept LOG_DAYS days. One command per message (two for the day's first).
 //
 // Off unless CHAT_LOG=on: it keeps every message in the chat (not only the
 // ones addressed to the bot) for weeks, so the group should agree to it first.
@@ -40,8 +40,8 @@ export async function logEntry(conv: string, entry: LogEntry): Promise<void> {
   if (!chatLogOn()) return;
   const key = keys.chatlog(conv, localDay(entry.ts));
   const r = redis();
-  await r.rpush(key, JSON.stringify(entry));
-  await r.expire(key, LOG_DAYS * 86_400);
+  // One key per day: set its expiry when the day's first line creates it.
+  if ((await r.rpush(key, JSON.stringify(entry))) === 1) await r.expire(key, LOG_DAYS * 86_400);
 }
 
 export async function readDay(conv: string, day: string): Promise<LogEntry[]> {

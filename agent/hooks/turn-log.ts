@@ -21,6 +21,12 @@ export type TurnLog = {
   /** Why calls went to Claude, when any did. */
   claudeWhy?: string[];
   tools: string[];
+  /** Model calls in the turn (each a full prompt read; cached tokens say how much was warm). */
+  modelCalls?: number;
+  /** Message admitted to the session -> turn start (waiting behind another turn). */
+  queuedMs?: number;
+  /** The turn's first Qwen call: request -> first output (prefill, plus a load when cold). */
+  firstTokenMs?: number;
   tokens: { input: number; output: number; cached: number };
   costUsd?: number;
 };
@@ -60,21 +66,26 @@ export default defineHook({
           ms: Number.isFinite(start) ? end - start : 0,
           models: [...new Set(modelRuns.map((r) => r.modelId).filter((m): m is string => !!m))],
           tools: toolCalls.map((c) => c.name),
+          modelCalls: modelRuns.length,
           tokens: { input, output, cached },
           ...(priced ? { costUsd: Math.round(cost * 1e5) / 1e5 } : {}),
         };
+        const admitted = first?.startedAt ? Date.parse(first.startedAt) : NaN;
+        if (Number.isFinite(start) && Number.isFinite(admitted) && start >= admitted) entry.queuedMs = start - admitted;
         const r = redis();
         if (Number.isFinite(start)) {
-          const recent = (await r.lrange<BackendCall | string>(keys.backendLog, 0, 199)).map((c) => (typeof c === "string" ? (JSON.parse(c) as BackendCall) : c));
+          // Newest first; 60 covers a long turn plus other sessions' calls in between.
+          const recent = (await r.lrange<BackendCall | string>(keys.backendLog, 0, 59)).map((c) => (typeof c === "string" ? (JSON.parse(c) as BackendCall) : c));
           const mine = recent.filter((c) => c.at >= start && c.at <= end);
           if (mine.length) {
             entry.answered = { qwen: mine.filter((c) => c.backend === "qwen").length, claude: mine.filter((c) => c.backend === "claude").length };
             const why = [...new Set(mine.filter((c) => c.backend === "claude").map((c) => c.why))];
             if (why.length) entry.claudeWhy = why;
+            const firstQwen = mine.filter((c) => c.backend === "qwen" && c.firstMs != null).at(-1);
+            if (firstQwen) entry.firstTokenMs = firstQwen.firstMs;
           }
         }
-        await r.lpush(keys.turnLog, JSON.stringify(entry));
-        await r.ltrim(keys.turnLog, 0, KEEP - 1);
+        if ((await r.lpush(keys.turnLog, JSON.stringify(entry))) > KEEP + 20) await r.ltrim(keys.turnLog, 0, KEEP - 1);
         await recordTurnUsage({ ...entry.tokens, costUsd: entry.costUsd }, end).catch((err) => console.warn("turn-log: usage tally", err));
       } catch (err) {
         console.warn("turn-log:", err);

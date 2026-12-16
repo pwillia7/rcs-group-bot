@@ -44,6 +44,7 @@ async function Content() {
   const claude = day.filter(usedClaude);
   const cost = day.reduce((a, t) => a + (t.costUsd ?? 0), 0);
   const median = (xs: number[]) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : 0);
+  const firstTokens = day.map((t) => t.firstTokenMs).filter((x): x is number => x != null);
   return (
     <>
       <Section title="Last 24 hours">
@@ -62,6 +63,12 @@ async function Content() {
               <b>{secs(median(day.map((t) => t.ms)))}</b>
               <span>median time</span>
             </div>
+            {firstTokens.length > 0 && (
+              <div className="figure">
+                <b>{secs(median(firstTokens))}</b>
+                <span>median Qwen first token</span>
+              </div>
+            )}
             <div className="figure">
               <b>{day.filter((t) => t.outcome !== "completed").length}</b>
               <span>failed or cancelled</span>
@@ -101,10 +108,20 @@ async function Content() {
                     {t.answered ? answeredBy(t.answered) : t.models.map(model).join(" → ") || "—"}
                     {t.claudeWhy?.length ? <span className="dim block">{t.claudeWhy.join("; ")}</span> : null}
                   </td>
-                  <td className="mono nowrap">{secs(t.ms)}</td>
+                  <td className="mono nowrap">
+                    {secs(t.ms)}
+                    {t.firstTokenMs != null || (t.queuedMs ?? 0) >= 1000 ? (
+                      <span className="dim block">
+                        {[t.firstTokenMs != null ? `1st token ${secs(t.firstTokenMs)}` : "", (t.queuedMs ?? 0) >= 1000 ? `queued ${secs(t.queuedMs!)}` : ""]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="tools">{tools(t.tools) || <span className="dim">—</span>}</td>
                   <td className="mono num nowrap">
                     {k(t.tokens.input)} / {k(t.tokens.output)}
+                    {t.modelCalls && t.modelCalls > 1 ? <span className="dim block">{t.modelCalls} calls</span> : null}
                   </td>
                 </tr>
               ))}

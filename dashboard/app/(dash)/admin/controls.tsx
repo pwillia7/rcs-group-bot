@@ -82,7 +82,7 @@ export function Controls({ mode, standIn }: { mode: string; standIn: boolean }) 
         </form>
       </Section>
       <Section title="Claude standing in">
-        <p className="dim">{standIn ? "On: Qwen was slow, so Claude takes messages for a few minutes." : "Off."}</p>
+        <p className="dim">{standIn ? "On: Qwen was slow or didn't answer, so Claude takes messages for a few minutes." : "Off."}</p>
         <form action={clearAct} className="row">
           <button className="btn" disabled={!standIn || clearPending}>
             Try Qwen again now

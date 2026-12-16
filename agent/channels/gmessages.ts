@@ -3,8 +3,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { defineChannel, POST } from "eve/channels";
 
 import { logEntry } from "../lib/chatlog";
+import { claimInbound, finishInbound, releaseInbound, restoreBacklog, takeBacklog } from "../lib/inbound";
+import { classifyPhotoRef, RECENT_PICTURE_MS, waitForPhoto } from "../lib/photo-wait";
 import { getModelMode, isBotText, modelLabel, stripBotMarker, pickBackend, qwenHealthy, qwenSlow, replyEmoji, setModelMode, type ModelMode } from "../lib/models";
-import { keys, pushOutbox, redis, type ConnectorState } from "../lib/redis";
+import { keys, pushCapped, pushOutbox, redis, type ConnectorState } from "../lib/redis";
 import { toRcsText } from "../lib/rcs-format";
 import { applyIntent, findPoll, parseIntent } from "../lib/polls";
 
@@ -43,8 +45,7 @@ const TRIGGER = new RegExp(
 const BACKLOG_MAX = 40;
 const MAX_IMAGES = 4; // images attached per turn (most recent)
 const MAX_SMS_CHUNK = 1500;
-const PHOTO_GRACE_MS = 1500; // a photo sent with the text shows up within ~1s
-const PHOTO_WAIT_MS = 22_000; // max extra wait while the connector fetches it (connector gives up at 20s)
+const BACKLOG_TTL_S = 3 * 24 * 3600;
 // "bot make a list" … "of movies for friday": an un-"bot" message from the same person this soon
 // after their request joins the running turn instead of waiting as backlog.
 const FOLLOW_UP_MS = 45_000;
@@ -101,10 +102,7 @@ function reactionLine(evt: InboundEvent): string {
 
 /** Keep an un-addressed line as context for the next time the bot is mentioned. */
 async function rememberLine(conv: string, line: string) {
-  const r = redis();
-  await r.rpush(keys.recent(conv), line);
-  await r.ltrim(keys.recent(conv), -BACKLOG_MAX, -1);
-  await r.expire(keys.recent(conv), 3 * 24 * 3600);
+  await pushCapped(keys.recent(conv), [line], BACKLOG_MAX, BACKLOG_TTL_S);
 }
 
 /** Split a long reply on paragraph/sentence boundaries so each RCS bubble stays readable. */
@@ -143,16 +141,7 @@ function chunk(text: string): string[] {
   return out;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Wait (bounded) while the connector reports a photo in flight for this conversation. */
-async function waitForPhoto(conv: string) {
-  await sleep(PHOTO_GRACE_MS);
-  const deadline = Date.now() + PHOTO_WAIT_MS;
-  while (Date.now() < deadline && String(await redis().get(keys.photoPending(conv))) === "1") {
-    await sleep(750);
-  }
-}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 async function reply(conversationId: string, text: string, id: string) {
   await pushOutbox({ id, conversationId, text });
@@ -283,114 +272,160 @@ export default defineChannel<State>({
       const text = (evt.text ?? "").trim();
       const line = formatLine(evt);
       const triggered = TRIGGER.test(text) || text.startsWith("/");
+      // A retried webhook for a message being (or already) handled does nothing.
+      // Only addressed messages: the rest are quick and cheap to repeat.
+      if (triggered) {
+        const claim = await claimInbound(evt.messageId);
+        if (claim === "done") return new Response(null, { status: 202 });
+        if (claim === "busy") return new Response("in progress", { status: 503 }); // retried later
+      }
+      let failed = false;
+      try {
 
-      // The day's log for the dashboard's journal (lib/chatlog.ts). The bot's own
-      // messages never get here (the connector drops them); pushOutbox logs those.
-      await logEntry(conv, {
-        ts: evt.timestamp ?? Date.now(),
-        from: evt.sender?.name || "Someone",
-        ...(evt.sender?.isMe ? { me: true } : {}),
-        text,
-        ...(evt.attachments?.length ? { media: evt.attachments } : {}),
-      }).catch((err) => console.warn("[gmessages] chat log failed", err));
+        // The day's log for the dashboard's journal (lib/chatlog.ts). The bot's own
+        // messages never get here (the connector drops them); pushOutbox logs those.
+        await logEntry(conv, {
+          ts: evt.timestamp ?? Date.now(),
+          from: evt.sender?.name || "Someone",
+          ...(evt.sender?.isMe ? { me: true } : {}),
+          text,
+          ...(evt.attachments?.length ? { media: evt.attachments } : {}),
+        }).catch((err) => console.warn("[gmessages] chat log failed", err));
 
-      // Poll intents (vote / add / status / close) are handled without the model and stay silent
-      // unless the message clearly matches. Skip the bot's own messages and slash commands.
-      if (!isBotText(text) && !text.startsWith("/") && text) {
-        try {
-          const poll = await findPoll(conv);
-          const intent = parseIntent(text.replace(TRIGGER, " "), poll);
-          if (intent) {
-            const reply_ = await applyIntent(conv, evt.sender?.name || evt.sender?.id || "Someone", intent);
-            if (reply_) {
-              await reply(conv, reply_, `poll:${evt.messageId}`);
-              return new Response(null, { status: 202 });
+        // Poll intents (vote / add / status / close) are handled without the model and stay silent
+        // unless the message clearly matches. Skip the bot's own messages and slash commands.
+        if (!isBotText(text) && !text.startsWith("/") && text) {
+          try {
+            const poll = await findPoll(conv);
+            const intent = parseIntent(text.replace(TRIGGER, " "), poll);
+            if (intent) {
+              const reply_ = await applyIntent(conv, evt.sender?.name || evt.sender?.id || "Someone", intent);
+              if (reply_) {
+                await reply(conv, reply_, `poll:${evt.messageId}`);
+                return new Response(null, { status: 202 });
+              }
             }
+          } catch (err) {
+            console.error("[gmessages] poll handling failed", err);
           }
+        }
+
+        if (!triggered && text && !evt.media?.length && !isBotText(text) && (await isFollowUp(evt))) {
+          // Steer: eve adds it to the running turn (a tool already running finishes first).
+          console.log(`[gmessages] follow-up from ${evt.sender?.name ?? "?"} steered into the running turn`);
+          await from(conv).send(`Follow-up from the same person, part of the request you're working on:\n${line}`, {
+            auth: senderAuth(evt),
+            idempotencyKey: `gm:${evt.messageId}`,
+            turnPolicy: "steer",
+            state: channelState(evt),
+          });
+          return new Response(null, { status: 202 });
+        }
+
+        if (!triggered) {
+          // Not addressed: remember it as context for the next time the bot is mentioned.
+          const at = evt.timestamp ?? Date.now();
+          await Promise.all([
+            pushCapped(keys.recent(conv), [line], BACKLOG_MAX, BACKLOG_TTL_S),
+            pushCapped(
+              keys.recentMedia(conv),
+              (evt.media ?? []).map((m) => JSON.stringify({ ...m, from: evt.sender?.name ?? "", at })),
+              MAX_IMAGES,
+              BACKLOG_TTL_S,
+            ),
+          ]);
+          return new Response(null, { status: 202 });
+        }
+
+        const source = from(conv);
+        const commandText = text.replace(TRIGGER, " ").trim();
+        if (await handleCommand(evt, text.startsWith("/") ? text : commandText, () => source.end({ reason: "/new" }))) {
+          return new Response(null, { status: 202 });
+        }
+
+        const received = Date.now();
+        await pushOutbox({ id: `typing:${evt.messageId}`, kind: "typing", conversationId: conv });
+        const at = evt.timestamp ?? Date.now();
+        // "bot what's this" + a photo, sent together, arrive as two messages: the
+        // text first, the photo a moment later (longer for your own photos, which
+        // upload from the phone first). Only a message that points at a picture
+        // waits for one to start arriving (lib/photo-wait.ts); one already on its
+        // way is always waited for.
+        const ref = evt.media?.length ? "none" : classifyPhotoRef(commandText);
+        const before = await redis().llen(keys.recent(conv));
+        // Independent of the photo: started now, used after the wait.
+        // (Deleting gif-sent: a stale flag from a turn that ended without text must not mute this one.)
+        const prep = Promise.all([deployNote(conv), redis().del(keys.gifSent(conv))]);
+        prep.catch(() => undefined); // awaited below; don't report it as unhandled meanwhile
+        let waited = { waitedMs: 0, sawPending: false };
+        if (!evt.media?.length) {
+          // A photo posted just before is probably the one "this" means: no need to watch for an upload.
+          const recent =
+            ref === "explicit" &&
+            (await redis()
+              .lrange<string | { at?: number }>(keys.recentMedia(conv), -1, -1)
+              .then(([m]) => {
+                const last = typeof m === "string" ? (JSON.parse(m) as { at?: number }) : m;
+                return last?.at != null && at - last.at < RECENT_PICTURE_MS;
+              })
+              .catch(() => false));
+          waited = await waitForPhoto(ref, recent, {
+            pending: async () => String(await redis().get(keys.photoPending(conv))) === "1",
+            sleep,
+            now: Date.now,
+          });
+        }
+
+        // One atomic read-and-clear of the lines and photos since the bot last
+        // spoke (a line pushed between a separate LRANGE and DEL was lost).
+        const { lines, media } = await takeBacklog(conv);
+        const backlog = lines.slice(0, before);
+        const sentAfter = lines.slice(before);
+
+        // Images: the ones posted since the bot last spoke, plus any on this message.
+        const refs = [...media, ...(evt.media ?? [])].slice(-MAX_IMAGES);
+        const blobs = refs.length ? await redis().mget<(string | null)[]>(...refs.map((m) => keys.media(m.key))) : [];
+        const files = blobs.flatMap((b64) => (b64 ? [{ type: "file" as const, data: Buffer.from(b64, "base64"), mediaType: "image/jpeg" }] : []));
+        const [note] = await prep;
+        const message =
+          note +
+          (backlog.length || sentAfter.length
+            ? [
+                backlog.length ? `Messages in the group since you last spoke:\n${backlog.join("\n")}\n\n` : "",
+                `New message addressed to you:\n${line}`,
+                sentAfter.length ? `\n\nSent right after it (part of the same request):\n${sentAfter.join("\n")}` : "",
+              ].join("")
+            : line);
+        try {
+          await source.send(files.length ? [{ type: "text" as const, text: message }, ...files] : message, {
+            auth: senderAuth(evt),
+            idempotencyKey: `gm:${evt.messageId}`,
+            state: channelState(evt),
+          });
         } catch (err) {
-          console.error("[gmessages] poll handling failed", err);
+          // The session never got them: keep the lines and photos for the retry or the next mention.
+          await restoreBacklog(conv, lines, media).catch((e) => console.warn("[gmessages] restoring the backlog failed", e));
+          throw err;
         }
-      }
-
-      if (!triggered && text && !evt.media?.length && !isBotText(text) && (await isFollowUp(evt))) {
-        // Steer: eve adds it to the running turn (a tool already running finishes first).
-        console.log(`[gmessages] follow-up from ${evt.sender?.name ?? "?"} steered into the running turn`);
-        await from(conv).send(`Follow-up from the same person, part of the request you're working on:\n${line}`, {
-          auth: senderAuth(evt),
-          idempotencyKey: `gm:${evt.messageId}`,
-          turnPolicy: "steer",
-          state: channelState(evt),
-        });
+        // Timings only: nothing from the message itself.
+        console.log(
+          `[gmessages] timing ${JSON.stringify({ ref, waitMs: waited.waitedMs, sawPending: waited.sawPending, pictures: files.length, toSessionMs: Date.now() - received, sinceSentMs: received - at })}`,
+        );
+        // Only after the send: a follow-up that arrived before it is already in `sentAfter`.
+        // Nothing after the send may fail the request: a retry would take the next backlog.
+        await redis()
+          .set(keys.openRequest(conv), JSON.stringify({ sender: evt.sender?.id ?? "", at }), { px: FOLLOW_UP_MS * 4 })
+          .catch((err) => console.warn("[gmessages] marking the open request failed", err));
         return new Response(null, { status: 202 });
+      } catch (err) {
+        failed = true;
+        console.error(`[gmessages] handling message ${evt.messageId} failed`, err);
+        // Let the connector's retry start over: it retries a 5xx.
+        if (triggered) await releaseInbound(evt.messageId).catch(() => undefined);
+        return new Response("failed", { status: 500 });
+      } finally {
+        if (triggered && !failed) await finishInbound(evt.messageId).catch((err) => console.warn("[gmessages] marking message done failed", err));
       }
-
-      if (!triggered) {
-        // Not addressed: remember it as context for the next time the bot is mentioned.
-        const r = redis();
-        await r.rpush(keys.recent(conv), line);
-        if (evt.media?.length) {
-          for (const m of evt.media) await r.rpush(keys.recentMedia(conv), JSON.stringify({ ...m, from: evt.sender?.name ?? "" }));
-          await r.ltrim(keys.recentMedia(conv), -MAX_IMAGES, -1);
-          await r.expire(keys.recentMedia(conv), 3 * 24 * 3600);
-        }
-        await r.ltrim(keys.recent(conv), -BACKLOG_MAX, -1);
-        await r.expire(keys.recent(conv), 3 * 24 * 3600);
-        return new Response(null, { status: 202 });
-      }
-
-      const source = from(conv);
-      const commandText = text.replace(TRIGGER, " ").trim();
-      if (await handleCommand(evt, text.startsWith("/") ? text : commandText, () => source.end({ reason: "/new" }))) {
-        return new Response(null, { status: 202 });
-      }
-
-      await pushOutbox({ id: `typing:${evt.messageId}`, kind: "typing", conversationId: conv });
-      // "bot what's this" + a photo, sent together, arrive as two messages: the
-      // text first, the photo a moment later (longer for your own photos, which
-      // upload from the phone first). Give a photo that's on its way a chance to land.
-      const before = await redis().llen(keys.recent(conv));
-      if (!evt.media?.length) await waitForPhoto(conv);
-
-      const lines = await redis().lrange<string>(keys.recent(conv), 0, -1);
-      await redis().del(keys.recent(conv));
-      const backlog = lines.slice(0, before);
-      const sentAfter = lines.slice(before);
-
-      // Images: the ones posted since the bot last spoke, plus any on this message.
-      const pending = (await redis().lrange<string | { key: string; mimeType: string }>(keys.recentMedia(conv), 0, -1)).map(
-        (m) => (typeof m === "string" ? (JSON.parse(m) as { key: string; mimeType: string }) : m),
-      );
-      await redis().del(keys.recentMedia(conv));
-      const refs = [...pending, ...(evt.media ?? [])].slice(-MAX_IMAGES);
-      const files = (
-        await Promise.all(
-          refs.map(async (m) => {
-            const b64 = await redis().get<string>(keys.media(m.key));
-            return b64 ? { type: "file" as const, data: Buffer.from(b64, "base64"), mediaType: "image/jpeg" } : null;
-          }),
-        )
-      ).filter((f) => f !== null);
-      const message =
-        (await deployNote(conv)) +
-        (backlog.length || sentAfter.length
-          ? [
-              backlog.length ? `Messages in the group since you last spoke:\n${backlog.join("\n")}\n\n` : "",
-              `New message addressed to you:\n${line}`,
-              sentAfter.length ? `\n\nSent right after it (part of the same request):\n${sentAfter.join("\n")}` : "",
-            ].join("")
-          : line);
-      // A stale flag from a turn that ended without text must not mute this one.
-      await redis().del(keys.gifSent(conv));
-      await source.send(files.length ? [{ type: "text" as const, text: message }, ...files] : message, {
-        auth: senderAuth(evt),
-        idempotencyKey: `gm:${evt.messageId}`,
-        state: channelState(evt),
-      });
-      // Only after the send: a follow-up that arrived before it is already in `sentAfter`.
-      await redis().set(keys.openRequest(conv), JSON.stringify({ sender: evt.sender?.id ?? "", at: evt.timestamp ?? Date.now() }), {
-        px: FOLLOW_UP_MS * 4,
-      });
-      return new Response(null, { status: 202 });
     }),
 
     // ---- admin routes for the desktop gm-cookies helper (HMAC with GM_ADMIN_SECRET) ----

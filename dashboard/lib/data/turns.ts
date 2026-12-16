@@ -18,6 +18,12 @@ export type TurnLog = {
   answered?: { qwen: number; claude: number };
   claudeWhy?: string[];
   tools: string[];
+  /** Model calls in the turn (newer bot versions). */
+  modelCalls?: number;
+  /** Message admitted -> turn start (waiting behind another turn). */
+  queuedMs?: number;
+  /** The turn's first Qwen call, request -> first output (prefill, plus a load when cold). */
+  firstTokenMs?: number;
   tokens: { input: number; output: number; cached: number };
   costUsd?: number;
 };

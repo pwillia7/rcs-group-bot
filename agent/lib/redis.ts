@@ -52,7 +52,25 @@ export const keys = {
   journal: (conversationId: string) => `${prefix}:journal:${conversationId}`,
   /** The last 500 turns (hooks/turn-log.ts), newest first: JSON TurnLog entries for the dashboard. */
   turnLog: `${prefix}:turn-log`,
+  /** "busy" while a request handles this addressed message, then "done" (lib/inbound.ts). */
+  inbound: (messageId: string) => `${prefix}:inbound:${messageId}`,
+  /** Set (with a short TTL) after Qwen's health check failed; auto mode skips the check meanwhile. */
+  qwenDown: `${prefix}:qwen-down`,
+  /** web_search calls in one turn (tools/web_search.ts). */
+  searchCount: (sessionId: string, turnId: string) => `${prefix}:search-count:${sessionId}:${turnId}`,
+  /** web_fetch calls in one turn (tools/web_fetch.ts). */
+  fetchCount: (sessionId: string, turnId: string) => `${prefix}:fetch-count:${sessionId}:${turnId}`,
 };
+
+/**
+ * Append to a capped list with a TTL: RPUSH and EXPIRE in one round trip, and
+ * LTRIM (a third billed command) only once the list is past the cap.
+ */
+export async function pushCapped(key: string, values: string[], max: number, ttlS: number, r: Redis = redis()): Promise<void> {
+  if (!values.length) return;
+  const [n] = await r.pipeline().rpush(key, ...values).expire(key, ttlS).exec<[number, number]>();
+  if (n > max) await r.ltrim(key, -max, -1);
+}
 
 export type OutboxItem = {
   id: string;

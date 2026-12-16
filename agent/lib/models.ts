@@ -19,23 +19,34 @@ export const FALLBACK_MODEL = process.env.FALLBACK_MODEL ?? "anthropic/claude-so
 export { BACKEND_EMOJI, BOT_MARKERS, isBotText, stripBotMarker } from "./bot-marker";
 
 /** Backend that produced the latest model output (one chat, turns run one at a time). */
-export type BackendCall = { at: number; backend: Backend; why: string };
+export type BackendCall = {
+  at: number;
+  backend: Backend;
+  why: string;
+  /** Qwen calls: ms from sending the request to the first output part (prefill, plus a model load when cold). */
+  firstMs?: number;
+};
 
 /**
  * Record who wrote the latest output (for the reply emoji) and log the call
  * with the reason, so the turn log shows which calls Claude really answered:
  * a Qwen call that falls back still runs under the Qwen model id.
  */
-async function recordBackend(backend: Backend, why: string): Promise<void> {
+async function recordBackend(backend: Backend, why: string, firstMs?: number): Promise<void> {
   try {
     const r = redis();
-    const call: BackendCall = { at: Date.now(), backend, why };
-    await Promise.all([r.set(keys.lastBackend, backend, { ex: 86_400 }), r.lpush(keys.backendLog, JSON.stringify(call))]);
-    await r.ltrim(keys.backendLog, 0, 399);
+    const call: BackendCall = { at: Date.now(), backend, why, ...(firstMs != null ? { firstMs } : {}) };
+    // One round trip; the list is trimmed only once it's well past 400 (two
+    // billed commands per call, not three). last-backend stays: the dashboard reads it.
+    const [, len] = await r.pipeline().set(keys.lastBackend, backend, { ex: 86_400 }).lpush(keys.backendLog, JSON.stringify(call)).exec<[unknown, number]>();
+    if (len > BACKEND_LOG_TRIM_AT) await r.ltrim(keys.backendLog, 0, BACKEND_LOG_KEEP - 1);
   } catch {
     // best effort: the reply then gets the default marker
   }
 }
+
+const BACKEND_LOG_KEEP = 400;
+const BACKEND_LOG_TRIM_AT = 450;
 
 /** Why the qwen-slow flag is up (a missed first-token deadline). */
 async function slowReason(): Promise<string | null> {
@@ -45,6 +56,36 @@ async function slowReason(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** What auto mode needs to pick a backend, in one MGET. */
+export type RoutingState = { mode: ModelMode; slow: boolean; down: boolean };
+
+async function routingState(): Promise<RoutingState> {
+  try {
+    const [mode, slow, down] = await redis().mget<[unknown, unknown, unknown]>(keys.modelMode, keys.qwenSlow, keys.qwenDown);
+    return { mode: asMode(mode), slow: slow != null, down: down != null };
+  } catch {
+    return { mode: asMode(null), slow: false, down: false }; // Redis down: the health check decides
+  }
+}
+
+function asMode(v: unknown): ModelMode {
+  if (v === "qwen" || v === "claude" || v === "auto") return v;
+  const env = process.env.MODEL_MODE;
+  return env === "qwen" || env === "claude" ? env : "auto";
+}
+
+/**
+ * Routing for one turn, before any network check: an explicit mode wins,
+ * then a missed deadline, then a health check that failed in the last
+ * QWEN_DOWN_TTL_S. Null: ask the PC.
+ */
+export function routeWithoutChecks(s: RoutingState): { backend: Backend; why: string } | null {
+  if (s.mode !== "auto") return { backend: s.mode, why: `model mode: ${s.mode}` };
+  if (s.slow) return { backend: "claude", why: "qwen-slow flag: missed deadline" };
+  if (s.down) return { backend: "claude", why: "qwen down (health check failed in the last 2 min)" };
+  return null;
 }
 
 /** Emoji for the backend that wrote the latest model output; 🤖-style default if unknown. */
@@ -92,13 +133,10 @@ export async function qwenHealthy(timeoutMs = 5000, attempts = 2): Promise<boole
 
 export async function getModelMode(): Promise<ModelMode> {
   try {
-    const mode = await redis().get<string>(keys.modelMode);
-    if (mode === "qwen" || mode === "claude" || mode === "auto") return mode;
+    return asMode(await redis().get<string>(keys.modelMode));
   } catch {
-    // Redis down: fall through to the env default
+    return asMode(null); // Redis down: the env default
   }
-  const env = process.env.MODEL_MODE;
-  return env === "qwen" || env === "claude" ? env : "auto";
 }
 
 export async function setModelMode(mode: ModelMode): Promise<void> {
@@ -124,6 +162,21 @@ export async function qwenSlow(): Promise<boolean> {
   }
 }
 
+/**
+ * After a failed health check (the PC off, the tunnel down), skip the check for
+ * this long: every turn otherwise waits up to ~10 s for it before Claude
+ * answers. Short, so a one-off blip costs at most a couple of minutes of Claude.
+ */
+const QWEN_DOWN_TTL_S = Number(process.env.QWEN_DOWN_TTL_S ?? 120);
+
+async function markQwenDown(): Promise<void> {
+  try {
+    await redis().set(keys.qwenDown, Date.now(), { ex: QWEN_DOWN_TTL_S });
+  } catch {
+    // best effort
+  }
+}
+
 async function markQwenSlow(): Promise<void> {
   try {
     await redis().set(keys.qwenSlow, Date.now(), { ex: QWEN_SLOW_TTL_S });
@@ -134,15 +187,14 @@ async function markQwenSlow(): Promise<void> {
 
 /** Decide the backend for one turn. */
 export async function pickBackend(): Promise<Backend> {
-  const mode = await getModelMode();
-  if (mode === "claude") return "claude";
-  if (mode === "qwen") return "qwen";
-  const slow = await slowReason();
-  if (slow) {
-    console.log(`[models] turn starts on gateway: ${slow}`);
-    return "claude";
+  const decided = routeWithoutChecks(await routingState());
+  if (decided) {
+    if (decided.backend === "claude" && !decided.why.startsWith("model mode")) console.log(`[models] turn starts on gateway: ${decided.why}`);
+    return decided.backend;
   }
-  return (await qwenHealthy()) ? "qwen" : "claude";
+  if (await qwenHealthy()) return "qwen";
+  await markQwenDown();
+  return "claude";
 }
 
 /** Stream parts that mean the model is actually producing output. */
@@ -172,7 +224,10 @@ export class QwenFirstTokenTimeout extends Error {
 export async function qwenStreamWithDeadline(
   model: Parameters<NonNullable<LanguageModelMiddleware["wrapStream"]>>[0]["model"],
   params: Parameters<NonNullable<LanguageModelMiddleware["wrapStream"]>>[0]["params"],
+  /** Called with the ms to the first output part (how warm Qwen was), for the turn log. */
+  onFirst?: (ms: number) => void,
 ) {
+  const started = Date.now();
   const deadline = new AbortController();
   const signal = params.abortSignal ? AbortSignal.any([params.abortSignal, deadline.signal]) : deadline.signal;
   let timedOut = false;
@@ -200,6 +255,7 @@ export async function qwenStreamWithDeadline(
       if (PROGRESS_PARTS.has(next.value.type)) break;
     }
     clearTimeout(timer);
+    onFirst?.(Date.now() - started);
     const stream = new ReadableStream({
       start(controller) {
         for (const part of buffered) controller.enqueue(part);
@@ -225,6 +281,29 @@ export async function qwenStreamWithDeadline(
   }
 }
 
+type Prompt = CallParams["prompt"];
+const isPicture = (part: { type: string; mediaType?: string }) => part.type === "file" && /^image/.test(part.mediaType ?? "");
+
+/**
+ * Pictures stay attached only on the newest user message (this turn's). A
+ * local model's vision encoder can take tens of seconds a picture whenever the
+ * prompt isn't cached (after idle sleep or a restart), so old photos in the
+ * history push cold turns past the first-token deadline; on Claude each is
+ * ~1k input tokens a call. The text around them stays.
+ */
+export function dropOldPictures(prompt: Prompt): Prompt {
+  let current = -1;
+  for (let i = prompt.length - 1; i >= 0; i--)
+    if (prompt[i].role === "user") {
+      current = i;
+      break;
+    }
+  return prompt.map((m, i) => {
+    if (m.role !== "user" || i === current || !m.content.some(isPicture)) return m;
+    return { ...m, content: m.content.map((part) => (isPicture(part) ? { type: "text" as const, text: "[photo, no longer attached]" } : part)) };
+  }) as Prompt;
+}
+
 /**
  * Qwen -> Claude fallback.
  * - Qwen fails before answering (PC asleep, Funnel hiccup): rerun the call on Claude.
@@ -235,6 +314,7 @@ export async function qwenStreamWithDeadline(
  */
 const fallbackToGateway: LanguageModelMiddleware = {
   specificationVersion: "v4",
+  transformParams: async ({ params }) => ({ ...params, prompt: dropOldPictures(params.prompt) }),
   wrapGenerate: async ({ doGenerate, params }) => {
     const slow = await slowReason();
     if (slow) {
@@ -258,8 +338,9 @@ const fallbackToGateway: LanguageModelMiddleware = {
       return gatewayStream(params, slow);
     }
     try {
-      const result = await qwenStreamWithDeadline(model, params);
-      await recordBackend("qwen", "qwen");
+      let firstMs: number | undefined;
+      const result = await qwenStreamWithDeadline(model, params, (ms) => (firstMs = ms));
+      await recordBackend("qwen", "qwen", firstMs);
       return result;
     } catch (error) {
       if (params.abortSignal?.aborted) throw error;
@@ -300,8 +381,7 @@ export function qwenModel() {
 
 /** Why a turn picked Claude at its start (pickBackend), as best it can be told afterwards. */
 async function claudeTurnReason(): Promise<string> {
-  if ((await getModelMode()) === "claude") return "model mode: claude";
-  return (await slowReason()) ?? "turn started while Qwen was down or the GPU busy elsewhere";
+  return routeWithoutChecks(await routingState())?.why ?? "turn started while Qwen was down";
 }
 
 /** Claude for chat turns; records the backend so replies get Claude's emoji. */
@@ -310,6 +390,9 @@ export function claudeModel() {
     model: gateway(FALLBACK_MODEL),
     middleware: {
       specificationVersion: "v4",
+      // Same as Qwen: pictures only on this turn's message, and a turn that
+      // switches backends sees the same history.
+      transformParams: async ({ params }) => ({ ...params, prompt: dropOldPictures(params.prompt) }),
       wrapGenerate: async ({ doGenerate }) => {
         await recordBackend("claude", await claudeTurnReason());
         return doGenerate();

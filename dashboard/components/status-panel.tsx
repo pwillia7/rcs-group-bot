@@ -29,7 +29,14 @@ function statusRows(s: Status): Row[] {
       : s.mode === "qwen"
         ? { cls: "ok" as const, word: "Qwen", detail: "Set to always use Qwen." }
         : s.qwenStandIn
-          ? { cls: "warn" as const, word: "Claude standing in", detail: "Qwen was slow to answer, so Claude takes messages for a few minutes." }
+          ? {
+              cls: "warn" as const,
+              word: "Claude standing in",
+              detail:
+                s.standInWhy === "down"
+                  ? "Qwen didn't answer a health check, so Claude takes messages for 2 minutes before trying again."
+                  : "Qwen was slow to answer, so Claude takes messages for a few minutes.",
+            }
           : {
               cls: "ok" as const,
               word: "auto",

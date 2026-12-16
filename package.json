@@ -8,7 +8,9 @@
   "scripts": {
     "dev": "eve dev",
     "build": "eve build && node scripts/dashboard-manifest.mjs",
-    "start": "eve start"
+    "start": "eve start",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc -p ."
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.92",
@@ -21,6 +23,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.6",
+    "tsx": "4.23.16",
     "typescript": "7.0.2"
   }
 }

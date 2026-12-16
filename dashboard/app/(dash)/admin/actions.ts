@@ -43,7 +43,7 @@ export async function setMode(_: Result, form: FormData): Promise<Result> {
 export async function clearStandIn(_: Result): Promise<Result> {
   const denied = await guard();
   if (denied) return { error: denied };
-  await writeRedis().del(`${PREFIX}:qwen-slow`);
+  await writeRedis().del(`${PREFIX}:qwen-slow`, `${PREFIX}:qwen-down`);
   updateTag(TAGS.status);
   return { ok: "Cleared: the next message tries Qwen again." };
 }

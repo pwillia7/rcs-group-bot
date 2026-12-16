@@ -23,6 +23,8 @@ export type Status = {
   mode: string;
   lastBackend: string | null;
   qwenStandIn: boolean;
+  /** Why Claude stands in: Qwen missed a deadline, or its health check failed (skipped for 2 min). */
+  standInWhy: "slow" | "down" | null;
   today: { messages: number; last?: { from: string; ts: number } };
   reminders: Reminder[];
   polls: Poll[];
@@ -53,13 +55,14 @@ export async function readStatus(): Promise<Status> {
   const r = readRedis();
   const p = PREFIX;
   const log = `${p}:chatlog:${CONVERSATION}:${today()}`;
-  const [[state, heartbeat, mode, lastBackend, qwenSlow], count, last, reminders, polls] = await Promise.all([
-    r.mget<[unknown, unknown, unknown, unknown, unknown]>(
+  const [[state, heartbeat, mode, lastBackend, qwenSlow, qwenDown], count, last, reminders, polls] = await Promise.all([
+    r.mget<[unknown, unknown, unknown, unknown, unknown, unknown]>(
       `${p}:state`,
       `${p}:heartbeat`,
       `${p}:model-mode`,
       `${p}:last-backend`,
       `${p}:qwen-slow`,
+      `${p}:qwen-down`,
     ),
     r.llen(log),
     r.lindex(log, -1),
@@ -78,7 +81,8 @@ export async function readStatus(): Promise<Status> {
     },
     mode: typeof mode === "string" ? mode : "auto",
     lastBackend: typeof lastBackend === "string" ? lastBackend : null,
-    qwenStandIn: qwenSlow != null,
+    qwenStandIn: qwenSlow != null || qwenDown != null,
+    standInWhy: qwenSlow != null ? "slow" : qwenDown != null ? "down" : null,
     today: { messages: count, last: lastEntry ?? undefined },
     reminders: reminders.map((m) => parse<Reminder>(m as string)).filter((x): x is Reminder => !!x && x.conversationId === CONVERSATION),
     polls: Object.values(polls ?? {})
