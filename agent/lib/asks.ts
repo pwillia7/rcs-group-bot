@@ -88,10 +88,15 @@ export async function chooseReaction(
   sender: string | undefined,
   emoji: string,
   opts: { r?: Redis; send?: Send; now?: number } = {},
-): Promise<Ask | undefined> {
+): Promise<Ask | "several" | undefined> {
   if (!sender) return undefined;
   const { r = redis(), send = send0, now = Date.now() } = opts;
-  const ask = (await listAsks(conv, r)).find((a) => a.sender === sender && isLive(a, now));
+  const open = (await listAsks(conv, r)).filter((a) => a.sender === sender && isLive(a, now));
+  // With two requests open from one person (say a question and something to
+  // do), a reaction can't tell which it's for: it would land on the oldest,
+  // and a following no_reply would leave that request unanswered.
+  if (open.length > 1) return "several";
+  const ask = open[0];
   if (!ask) return undefined;
   if (ask.emoji !== emoji) await send(reactionItem(conv, ask.messageId, emoji, "switch"));
   const chosen = { ...ask, emoji, chosen: emoji };

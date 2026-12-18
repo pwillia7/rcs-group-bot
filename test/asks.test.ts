@@ -66,7 +66,7 @@ test("react: the bot's emoji replaces 👀 and is what the message ends on", asy
   const { opts, said } = setup();
   await noteAsk("c", { messageId: "m", sender: "gm:a" }, false, opts(0));
   said();
-  assert.equal((await chooseReaction("c", "gm:a", "😂", opts(1)))?.messageId, "m");
+  assert.equal(((await chooseReaction("c", "gm:a", "😂", opts(1))) as { messageId: string }).messageId, "m");
   assert.deepEqual(said(), ["switch 😂 m"]);
   await settleAsks("c", ["gm:a"], {}, opts(2));
   assert.deepEqual(said(), []);
@@ -77,4 +77,13 @@ test("react: the bot's emoji replaces 👀 and is what the message ends on", asy
 test("isOneEmoji takes one emoji, flags and ZWJ sequences included, and nothing else", () => {
   for (const ok of ["😂", "👍🏽", "🇺🇸", "❤️", "🧑‍🍳", "🫡"]) assert.ok(isOneEmoji(ok), ok);
   for (const bad of ["", "ok", "😂😂", "a😂", "1"]) assert.ok(!isOneEmoji(bad), bad);
+});
+
+test("react: with two requests open from the same person it reacts to neither", async () => {
+  const { opts, said } = setup();
+  await noteAsk("c", { messageId: "first", sender: "gm:p" }, false, opts(0));
+  await noteAsk("c", { messageId: "second", sender: "gm:p" }, false, opts(1));
+  said();
+  assert.equal(await chooseReaction("c", "gm:p", "😂", opts(2)), "several");
+  assert.deepEqual(said(), []);
 });

@@ -15,7 +15,7 @@ export function isOneEmoji(s: string): boolean {
 // addressed to the bot, since only those have an id the bot knows.
 export default defineTool({
   description:
-    "React with one emoji to the message that asked you, the way a person taps a reaction; it replaces your 👀 on it. Use it instead of a one-line reply to a joke, a thanks, an \"ok\" or a \"note that\" (do what they asked, react, then call no_reply), or alongside a real answer when an emoji adds something. Most answers need no reaction.",
+    "React with one emoji to the message that asked you, the way a person taps a reaction; it replaces your 👀 on it. Use it instead of a one-line reply to a joke, a thanks, an \"ok\" or a \"note that\" (do what they asked, react, then call no_reply), or alongside a real answer when an emoji adds something. Never as the answer to a request or a question: do that first. Most answers need no reaction.",
   inputSchema: z.object({
     emoji: z.string().min(1).max(16).describe("One emoji, e.g. 😂 👍 ❤️ 🔥 💀 🫡"),
   }),
@@ -26,6 +26,8 @@ export default defineTool({
     const conv = spaceId.startsWith("gmessages:") ? spaceId.slice("gmessages:".length) : "";
     if (!conv) return "Reactions only work in the group chat.";
     const ask = await chooseReaction(conv, ctx.session.auth.current?.principalId, e);
+    if (ask === "several")
+      return "Not reacted: they have more than one request open with you, and a reaction can't tell which. Finish each request (do what they asked, answer each question) instead; don't call no_reply until all of them are done.";
     if (!ask) return "Nothing to react to: only a message that addressed you gets a reaction. Reply in text if anything.";
     return `Reacted ${e} to their message.`;
   },
