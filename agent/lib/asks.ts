@@ -3,6 +3,7 @@
 // its answer; a reaction sits on the message it's about:
 //   👀  seen, being worked on
 //   ⏳  waiting behind someone else's request (the channel queues turns)
+//   anything  the bot's own reaction (tools/react.ts), which it ends on
 // It stays on once the turn that answered it settles: removed, a 👀 on a
 // quick question shows for a few seconds and nobody sees it, and every change
 // is another update on people's phones. Settling only stops tracking it.
@@ -22,6 +23,8 @@ export type Ask = {
   at: number;
   /** The reaction on it now. */
   emoji: string;
+  /** The emoji the bot chose for it (tools/react.ts): it ends on this. */
+  chosen?: string;
 };
 
 export const SEEN = "👀";
@@ -76,8 +79,29 @@ export async function noteAsk(
 }
 
 /**
+ * The bot's own reaction on `sender`'s message, as tools/react.ts calls it:
+ * replaces its 👀 now and stays the message's last reaction. Undefined when the turn
+ * answers nobody's mention (a scheduled post, a reminder).
+ */
+export async function chooseReaction(
+  conv: string,
+  sender: string | undefined,
+  emoji: string,
+  opts: { r?: Redis; send?: Send; now?: number } = {},
+): Promise<Ask | undefined> {
+  if (!sender) return undefined;
+  const { r = redis(), send = send0, now = Date.now() } = opts;
+  const ask = (await listAsks(conv, r)).find((a) => a.sender === sender && isLive(a, now));
+  if (!ask) return undefined;
+  if (ask.emoji !== emoji) await send(reactionItem(conv, ask.messageId, emoji, "switch"));
+  const chosen = { ...ask, emoji, chosen: emoji };
+  await save(conv, chosen, r);
+  return chosen;
+}
+
+/**
  * A turn settled: the asks it answered are done. They keep their reaction
- * (one still ⏳ becomes 👀). `senders` are the principals of the messages it
+ * (the bot's chosen one if it picked one; one still ⏳ becomes 👀). `senders` are the principals of the messages it
  * took in; `stillQueued` counts each sender's messages still waiting for a
  * later turn, whose asks (their newest) stay tracked. Asks too old to be live
  * go too. The next one in line, if it was ⏳, gets 👀: its turn starts now.
@@ -97,7 +121,10 @@ export async function settleAsks(
     for (const a of theirs.slice(0, Math.max(0, theirs.length - (stillQueued[s] ?? 0)))) drop.add(a);
   }
   if (drop.size) await r.hdel(keys.asks(conv), ...[...drop].map((a) => a.messageId));
-  for (const a of drop) if (a.emoji === WAITING) await send(reactionItem(conv, a.messageId, SEEN, "switch"));
+  for (const a of drop) {
+    const last = a.chosen ?? (a.emoji === WAITING ? SEEN : a.emoji);
+    if (last !== a.emoji) await send(reactionItem(conv, a.messageId, last, "switch"));
+  }
   const next = asks.find((a) => !drop.has(a));
   if (next?.emoji === WAITING) {
     await send(reactionItem(conv, next.messageId, SEEN, "switch"));

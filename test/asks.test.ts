@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { LIVE_MS, listAsks, noteAsk, settleAsks } from "../agent/lib/asks";
+import { chooseReaction, LIVE_MS, listAsks, noteAsk, settleAsks } from "../agent/lib/asks";
+import { isOneEmoji } from "../agent/tools/react";
 import type { OutboxItem } from "../agent/lib/redis";
 import { FakeRedis } from "./fake-redis";
 
@@ -59,4 +60,21 @@ test("an ask still ⏳ when its turn settles ends on 👀", async () => {
   said();
   await settleAsks("c", ["gm:a"], {}, opts(1));
   assert.deepEqual(said(), ["switch 👀 w"]);
+});
+
+test("react: the bot's emoji replaces 👀 and is what the message ends on", async () => {
+  const { opts, said } = setup();
+  await noteAsk("c", { messageId: "m", sender: "gm:a" }, false, opts(0));
+  said();
+  assert.equal((await chooseReaction("c", "gm:a", "😂", opts(1)))?.messageId, "m");
+  assert.deepEqual(said(), ["switch 😂 m"]);
+  await settleAsks("c", ["gm:a"], {}, opts(2));
+  assert.deepEqual(said(), []);
+  // Nobody's mention behind the turn: nothing to react to.
+  assert.equal(await chooseReaction("c", "gm:other", "👍", opts(3)), undefined);
+});
+
+test("isOneEmoji takes one emoji, flags and ZWJ sequences included, and nothing else", () => {
+  for (const ok of ["😂", "👍🏽", "🇺🇸", "❤️", "🧑‍🍳", "🫡"]) assert.ok(isOneEmoji(ok), ok);
+  for (const bad of ["", "ok", "😂😂", "a😂", "1"]) assert.ok(!isOneEmoji(bad), bad);
 });
