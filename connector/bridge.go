@@ -51,11 +51,16 @@ type InboundEvent struct {
 
 type OutboxItem struct {
 	ID               string `json:"id"`
-	Kind             string `json:"kind"` // "text" (default) | "typing" | "history" | "cookies"
+	Kind             string `json:"kind"` // "text" (default) | "typing" | "history" | "cookies" | "reaction"
 	ConversationID   string `json:"conversationId"`
 	Text             string `json:"text,omitempty"`
 	ReplyToMessageID string `json:"replyToMessageId,omitempty"`
 	MediaURL         string `json:"mediaUrl,omitempty"` // public https image/GIF/video to send as an attachment (Text becomes its caption)
+
+	// reaction: the bot's reaction on MessageID ("add", "switch" = replace ours, "remove")
+	MessageID string `json:"messageId,omitempty"`
+	Emoji     string `json:"emoji,omitempty"`
+	Action    string `json:"action,omitempty"`
 
 	// history
 	Count    int    `json:"count,omitempty"`
@@ -79,6 +84,9 @@ type OutboxItem struct {
 const (
 	outboxRetryMaxAge   = 40 * time.Minute
 	outboxRetryMaxTries = 30
+	// A reaction outlives a session hiccup (12-18: a cookie rotation lost a 👀),
+	// but a late one is worse than none.
+	reactionRetryMaxAge = 90 * time.Second
 )
 
 // errPermanent marks send failures that a retry won't fix.
@@ -87,7 +95,7 @@ var errPermanent = errors.New("permanent")
 // retryable reports whether a failed item should go back on the outbox.
 func retryable(item OutboxItem, err error) bool {
 	switch item.Kind {
-	case "", "text":
+	case "", "text", "reaction":
 	default:
 		return false // typing is stale by then; history/cookies have their own callers
 	}
@@ -559,7 +567,11 @@ func (b *Bridge) requeue(ctx context.Context, item OutboxItem, err error) bool {
 	}
 	item.Tries++
 	age := time.Duration(now-item.FirstFail) * time.Millisecond
-	if item.Tries >= outboxRetryMaxTries || age > outboxRetryMaxAge {
+	maxAge := outboxRetryMaxAge
+	if item.Kind == "reaction" {
+		maxAge = reactionRetryMaxAge
+	}
+	if item.Tries >= outboxRetryMaxTries || age > maxAge {
 		b.log.Error().Str("id", item.ID).Int("tries", item.Tries).Dur("age", age).Msg("giving up on outbox item")
 		return false
 	}
@@ -608,6 +620,9 @@ func (b *Bridge) deliver(ctx context.Context, item *OutboxItem) error {
 	simPayload := conv.GetSimCard().GetSIMData().GetSIMPayload()
 	if item.Kind == "typing" {
 		return b.cli.SetTyping(ctx, item.ConversationID, simPayload)
+	}
+	if item.Kind == "reaction" {
+		return b.react(ctx, simPayload, *item)
 	}
 	text := strings.TrimSpace(item.Text)
 	var media *gmproto.MessageInfo

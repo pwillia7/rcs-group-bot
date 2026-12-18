@@ -44,6 +44,8 @@ export const keys = {
    * TTL as a backstop). Their quick un-"bot" follow-ups steer into that turn.
    */
   openRequest: (conversationId: string) => `${prefix}:open-request:${conversationId}`,
+  /** Messages addressed to the bot that it reacted to and hasn't answered yet (lib/asks.ts). Hash: messageId -> Ask JSON. */
+  asks: (conversationId: string) => `${prefix}:asks:${conversationId}`,
   /** Set by send_gif: the GIF is the reply, so the turn's closing text is dropped. */
   gifSent: (conversationId: string) => `${prefix}:gif-sent:${conversationId}`,
   /** The group chat, one list per local day (lib/chatlog.ts). */
@@ -74,8 +76,12 @@ export async function pushCapped(key: string, values: string[], max: number, ttl
 
 export type OutboxItem = {
   id: string;
-  kind?: "text" | "typing" | "history" | "cookies";
+  kind?: "text" | "typing" | "history" | "cookies" | "reaction";
   conversationId: string;
+  /** kind "reaction": the message to react to, the emoji, and add / switch (replace ours) / remove. */
+  messageId?: string;
+  emoji?: string;
+  action?: "add" | "switch" | "remove";
   text?: string;
   replyToMessageId?: string;
   /** Public https image/GIF/video the connector sends as an attachment; `text` becomes its caption. */

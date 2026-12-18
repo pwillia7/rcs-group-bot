@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -27,5 +29,29 @@ func TestNewReactions(t *testing.T) {
 	}
 	if got := newReactions(cur, cur); len(got) != 0 {
 		t.Fatalf("unchanged set reported %v", got)
+	}
+}
+
+func TestReactionAction(t *testing.T) {
+	for in, want := range map[string]gmproto.SendReactionRequest_Action{
+		"":       gmproto.SendReactionRequest_ADD,
+		"add":    gmproto.SendReactionRequest_ADD,
+		"switch": gmproto.SendReactionRequest_SWITCH,
+		"remove": gmproto.SendReactionRequest_REMOVE,
+	} {
+		got, err := reactionAction(in)
+		if err != nil || got != want {
+			t.Errorf("reactionAction(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if _, err := reactionAction("undo"); !errors.Is(err, errPermanent) {
+		t.Errorf("unknown action: err = %v, want errPermanent", err)
+	}
+	// A failed reaction is retried (a session hiccup), a malformed one isn't.
+	if !retryable(OutboxItem{Kind: "reaction"}, errors.New("HTTP 401")) {
+		t.Error("a reaction that hit a 401 should be retried")
+	}
+	if retryable(OutboxItem{Kind: "reaction"}, fmt.Errorf("%w: bad", errPermanent)) {
+		t.Error("a permanent reaction error must not be retried")
 	}
 }

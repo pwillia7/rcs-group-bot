@@ -145,6 +145,29 @@ export class FakeRedis {
     return new Set((this.live(key)?.value as unknown[]) ?? []).has(member) ? 1 : 0;
   }
 
+  async hset(key: string, fields: Record<string, unknown>) {
+    this.track("hset");
+    const h = { ...((this.live(key)?.value as Record<string, unknown>) ?? {}) };
+    const added = Object.keys(fields).filter((f) => !(f in h)).length;
+    Object.assign(h, fields);
+    this.data.set(key, { value: h, expiresAt: this.live(key)?.expiresAt });
+    return added;
+  }
+  async hgetall(key: string) {
+    this.track("hgetall");
+    const h = this.live(key)?.value as Record<string, unknown> | undefined;
+    return h && Object.keys(h).length ? { ...h } : null;
+  }
+  async hdel(key: string, ...fields: string[]) {
+    this.track("hdel");
+    const h = { ...((this.live(key)?.value as Record<string, unknown>) ?? {}) };
+    let n = 0;
+    for (const f of fields) if (f in h) (delete h[f], n++);
+    if (Object.keys(h).length) this.data.set(key, { value: h, expiresAt: this.live(key)?.expiresAt });
+    else this.data.delete(key);
+    return n;
+  }
+
   /**
    * Only compare-and-act scripts like gpu-lease.ts's: KEYS[1] must hold
    * ARGV[1], then pexpire it by ARGV[2] or del every key.

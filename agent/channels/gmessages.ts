@@ -1,7 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { defineChannel, POST } from "eve/channels";
+import { deliveries, queue } from "eve/events";
 
+import { noteAsk, settleAsks } from "../lib/asks";
 import { logEntry } from "../lib/chatlog";
 import { claimInbound, finishInbound, releaseInbound, restoreBacklog, takeBacklog } from "../lib/inbound";
 import { classifyPhotoRef, RECENT_PICTURE_MS, waitForPhoto } from "../lib/photo-wait";
@@ -125,6 +127,16 @@ async function deployNote(conv: string): Promise<string> {
     `[System note: you were redeployed since your last reply${summary ? ` (${summary.slice(0, 200)})` : ""}. ` +
     `Anything you earlier called pending or a draft may be live now: check your tool list, not past messages.]\n\n`
   );
+}
+
+/**
+ * A message that waited behind an earlier request (the channel queues turns)
+ * still carries its own timestamp; without this the model answers it as of
+ * then.
+ */
+function waitedNote(sentAt: number): string {
+  const time = new Date(sentAt).toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
+  return `[System note: this message was sent at ${time}, while you were busy with an earlier request, and waited until you finished it. It's later now than its timestamp.]\n\n`;
 }
 
 function chunk(text: string): string[] {
@@ -346,6 +358,12 @@ export default defineChannel<State>({
         const received = Date.now();
         await pushOutbox({ id: `typing:${evt.messageId}`, kind: "typing", conversationId: conv });
         const at = evt.timestamp ?? Date.now();
+        // 👀 on the message now, or ⏳ when it waits behind another request
+        // (lib/asks.ts). Never fails the request.
+        const { waiting } = await noteAsk(conv, { messageId: evt.messageId, sender: senderAuth(evt).principalId }, false).catch((err) => {
+          console.warn("[gmessages] reacting failed", err);
+          return { waiting: false };
+        });
         // "bot what's this" + a photo, sent together, arrive as two messages: the
         // text first, the photo a moment later (longer for your own photos, which
         // upload from the phone first). Only a message that points at a picture
@@ -389,6 +407,7 @@ export default defineChannel<State>({
         const [note] = await prep;
         const message =
           note +
+          (waiting ? waitedNote(at) : "") +
           (backlog.length || sentAfter.length
             ? [
                 backlog.length ? `Messages in the group since you last spoke:\n${backlog.join("\n")}\n\n` : "",
@@ -499,10 +518,22 @@ export default defineChannel<State>({
   ],
 
   events: {
-    async "turn.settled"(_event, ctx) {
+    async "turn.settled"(event, ctx) {
       // The request is answered: later messages go back to being backlog.
       const conversationId = ctx.channel.continuation?.token;
-      if (conversationId) await redis().del(keys.openRequest(conversationId));
+      if (!conversationId) return;
+      await redis().del(keys.openRequest(conversationId));
+      // Its messages are done (their reaction stays); the next one waiting gets 👀 (lib/asks.ts).
+      try {
+        const senders = deliveries(ctx.view, { turnId: event.data.turnId }).flatMap((d) => (d.principal?.id ? [d.principal.id] : []));
+        const stillQueued: Record<string, number> = {};
+        for (const d of queue(ctx.view)) if (d.principal?.id) stillQueued[d.principal.id] = (stillQueued[d.principal.id] ?? 0) + 1;
+        const done = await settleAsks(conversationId, senders, stillQueued);
+        // Counts only. Senders but nothing done, turn after turn, would mean principal ids don't match senderAuth's.
+        if (senders.length || done.length) console.log(`[gmessages] reactions: ${senders.length} sender(s), ${done.length} done`);
+      } catch (err) {
+        console.warn("[gmessages] tracking reactions failed", err);
+      }
     },
     async "content.completed"(event, ctx) {
       const data = event.data as { kind?: string; phase?: string; value?: unknown };

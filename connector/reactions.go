@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -134,4 +135,44 @@ func mediaTypes(m *libgm.WrappedMessage) []string {
 		}
 	}
 	return out
+}
+
+// reactionAction maps an outbox reaction's action to the request's.
+func reactionAction(action string) (gmproto.SendReactionRequest_Action, error) {
+	switch action {
+	case "", "add":
+		return gmproto.SendReactionRequest_ADD, nil
+	case "switch":
+		return gmproto.SendReactionRequest_SWITCH, nil
+	case "remove":
+		return gmproto.SendReactionRequest_REMOVE, nil
+	}
+	return 0, fmt.Errorf("%w: unknown reaction action %q", errPermanent, action)
+}
+
+// react puts the bot's reaction on a message (👀 seen, ⏳ waiting, 🎬 rendering:
+// agent/lib/asks.ts), swaps it, or takes it off. Retried only briefly
+// (reactionRetryMaxAge): a late reaction is worse than none.
+func (b *Bridge) react(ctx context.Context, simPayload *gmproto.SIMPayload, item OutboxItem) error {
+	if item.MessageID == "" || item.Emoji == "" {
+		return fmt.Errorf("%w: reaction needs messageId and emoji", errPermanent)
+	}
+	action, err := reactionAction(item.Action)
+	if err != nil {
+		return err
+	}
+	resp, err := b.cli.SendReaction(ctx, &gmproto.SendReactionRequest{
+		MessageID:    item.MessageID,
+		ReactionData: gmproto.MakeReactionData(item.Emoji),
+		Action:       action,
+		SIMPayload:   simPayload,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.GetSuccess() {
+		return fmt.Errorf("reaction %s %s on %s: not accepted", item.Action, item.Emoji, item.MessageID)
+	}
+	b.log.Info().Str("conversation_id", item.ConversationID).Str("message_id", item.MessageID).Str("action", item.Action).Msg("reacted")
+	return nil
 }

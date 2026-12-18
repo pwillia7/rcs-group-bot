@@ -16,6 +16,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
 
@@ -68,6 +69,13 @@ func imageState(infos []*gmproto.MessageInfo) (hasImage, complete bool, thumbOnl
 }
 
 func (b *Bridge) setPhotoPending(ctx context.Context, convID string, pending bool) {
+	if !pending && b.photosParked(convID) {
+		// Another photo here still waits for its full size (waitForMedia): the
+		// agent must keep waiting for it too. 12-18: two photos sent for one
+		// request; the first one's forward cleared the flag, and the turn started
+		// 6 s before the second arrived, with only one of them.
+		pending = true
+	}
 	if pending {
 		_ = b.store.SetKey(ctx, "photo-pending:"+convID, []byte("1"), photoPendingTTL)
 	} else {
@@ -149,4 +157,18 @@ func toJPEG(raw []byte) ([]byte, int, int, error) {
 		return nil, 0, 0, err
 	}
 	return buf.Bytes(), w, h, nil
+}
+
+// photosParked reports whether a photo in this conversation is waiting in
+// waitForMedia (the one being forwarded has already left mediaWaits).
+func (b *Bridge) photosParked(convID string) bool {
+	parked := false
+	b.mediaWaits.Range(func(_, v any) bool {
+		if m, ok := v.(*libgm.WrappedMessage); ok && m.GetConversationID() == convID {
+			parked = true
+			return false
+		}
+		return true
+	})
+	return parked
 }

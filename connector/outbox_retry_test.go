@@ -47,6 +47,14 @@ func TestRequeueFailedSend(t *testing.T) {
 	if b.requeue(ctx, old, errors.New("HTTP 401")) {
 		t.Fatal("item past max age was requeued")
 	}
+	// Reactions: retried through a short hiccup, dropped once they'd be late.
+	if !b.requeue(ctx, OutboxItem{ID: "react:1:add:👀", Kind: "reaction"}, errors.New("HTTP 401")) {
+		t.Fatal("fresh reaction was not requeued")
+	}
+	late := OutboxItem{ID: "react:2:add:👀", Kind: "reaction", Tries: 2, FirstFail: time.Now().Add(-2 * time.Minute).UnixMilli()}
+	if b.requeue(ctx, late, errors.New("HTTP 401")) {
+		t.Fatal("reaction past its 90 s was requeued")
+	}
 }
 
 // A restart cancels the outbox loop's context; the item it had popped must
