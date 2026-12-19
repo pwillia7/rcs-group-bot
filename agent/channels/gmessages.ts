@@ -417,7 +417,13 @@ export default defineChannel<State>({
             : line);
         try {
           await source.send(files.length ? [{ type: "text" as const, text: message }, ...files] : message, {
-            auth: senderAuth(evt),
+            // eve folds adjacent queued messages with the same auth into one
+            // turn; each "bot ..." is its own request, so give each its own
+            // auth. Otherwise two requests from one person, both waiting
+            // behind a long turn, run as one turn and the model can answer
+            // only the first. Steering matches the principal only, so
+            // follow-ups still join.
+            auth: { ...senderAuth(evt), attributes: { ...senderAuth(evt).attributes, request: evt.messageId } },
             idempotencyKey: `gm:${evt.messageId}`,
             state: channelState(evt),
           });
