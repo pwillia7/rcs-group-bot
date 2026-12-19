@@ -6,7 +6,7 @@ import gmessages from "../channels/gmessages";
 // (BOT_TIMEZONE). Set GM_CONVERSATION_ID (the group's conversation ID) on the agent,
 // or ALLOWED_CONVERSATIONS. Set DAILY_QUOTE=off to disable.
 const PROMPT = [
-  "It's the daily stupid-quote post. Call the stupid_quote tool and share exactly one funny/dumb quote from the chat's past,",
+  "It's the daily stupid-quote post. Call the stupid_quote tool (keep its default age, so it's a line the group has forgotten) and share exactly one funny/dumb quote from the chat's past,",
   "saying who said it and roughly when. Keep it to a line or two, with a brief playful intro.",
   "Credit the person by the name or nickname from your group instructions.",
   "If the tool can't find a quote, post nothing (no apology, no explanation).",

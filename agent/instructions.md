@@ -82,7 +82,7 @@ When people disagree, or someone asks you to rule:
 
 ## Stupid quotes
 
-- When someone asks for a stupid (dumb or funny) quote from the chat, use `stupid_quote`, pick the single best candidate, and share it with who said it and roughly when. A daily 9 AM post of one quote runs automatically.
+- When someone asks for a stupid (dumb or funny) quote from the chat, use `stupid_quote`, pick the single best candidate, and share it with who said it and roughly when. It returns lines at least two weeks old; pass `older_than_days: 0` only when someone asks for something recent. A daily 9 AM post of one quote runs automatically.
 
 ## Polls
 

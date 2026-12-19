@@ -50,6 +50,10 @@ export const keys = {
   gifSent: (conversationId: string) => `${prefix}:gif-sent:${conversationId}`,
   /** The group chat, one list per local day (lib/chatlog.ts). */
   chatlog: (conversationId: string, day: string) => `${prefix}:chatlog:${conversationId}:${day}`,
+  /** Phone-history bookmarks (lib/history-index.ts): day -> history cursor; the nightly crawl's progress; its run lock. */
+  historyIndex: (conversationId: string) => `${prefix}:history-index:${conversationId}`,
+  historyIndexState: (conversationId: string) => `${prefix}:history-index-state:${conversationId}`,
+  historyIndexLock: (conversationId: string) => `${prefix}:history-index-lock:${conversationId}`,
   /** Daily journal entries (lib/journal.ts): day -> entry. */
   journal: (conversationId: string) => `${prefix}:journal:${conversationId}`,
   /** The last 500 turns (hooks/turn-log.ts), newest first: JSON TurnLog entries for the dashboard. */
