@@ -26,6 +26,8 @@ type MediaRef struct {
 	MimeType string `json:"mimeType"`
 	Width    int    `json:"width"`
 	Height   int    `json:"height"`
+	// A sheet of frames from a posted video (video.go), not a photo.
+	VideoFrames bool `json:"videoFrames,omitempty"`
 }
 
 const (
@@ -42,7 +44,7 @@ const (
 	photoPendingTTL = 45 * time.Second
 )
 
-// imageState reports whether every image part is ready for a full-size download.
+// imageState reports whether every image (or video) part is ready for a full-size download.
 // Outgoing photos first arrive with no media ID at all (still uploading from the
 // phone); incoming RCS photos can arrive with only a thumbnail or a tiny inline
 // preview until the full image is requested. Both get a later update for the same message ID.
@@ -50,7 +52,9 @@ func imageState(infos []*gmproto.MessageInfo) (hasImage, complete bool, thumbOnl
 	complete = true
 	for _, info := range infos {
 		m := info.GetMediaContent()
-		if m == nil || !strings.HasPrefix(m.GetMimeType(), "image/") {
+		// Videos too (video.go): a message forwarded before its video is
+		// downloadable reaches the agent without it.
+		if m == nil || (!strings.HasPrefix(m.GetMimeType(), "image/") && !isVideoMime(m.GetMimeType())) {
 			continue
 		}
 		hasImage = true

@@ -26,12 +26,15 @@ const dateFmt = new Intl.DateTimeFormat("en-US", {
 const PAGE = 100;
 const MAX_HOPS = 4; // random number of pages to skip back before sampling
 const MAX_CANDIDATES = 40;
+/** Random old days sampled per call (one history call each). */
+const DAYS_SAMPLED = 2;
 
 function isQuotable(m: HistoryMessage): boolean {
   const t = m.text?.trim() ?? "";
   if (t.length < 12 || t.length > 280) return false;
   if (isBotText(t) || m.sender.startsWith("Bot (you)") || t.startsWith("/")) return false; // bot output and commands
   if (/https?:\/\//i.test(t)) return false;
+  if (/^\[[\w.+-]+\/[\w.+-]+\]$/.test(t)) return false; // an attachment's placeholder ("[image/heic]")
   if (/\b(bot|claude|qwen)\b/i.test(t)) return false; // messages addressed to the bot
   return true;
 }
@@ -71,7 +74,7 @@ async function recentStretch(conversationId: string) {
 export default defineTool({
   description: [
     "Dig up candidate 'stupid' (funny/dumb) quotes from older messages in this group chat. Use it whenever someone asks",
-    "for a stupid, dumb, or funny quote from the chat, and for the daily quote post. It jumps to a random day at least",
+    "for a stupid, dumb, or funny quote from the chat, and for the daily quote post. It jumps to two random days at least",
     `${DEFAULT_MIN_AGE_DAYS} days back (lines the group has forgotten) and returns a handful of candidate messages with who said them and when.`,
     "Pass older_than_days 0 only when someone asks for something recent.",
     "You then pick the single funniest/dumbest one and share it as: the quote, who said it, and roughly when (e.g. 'about 3 months ago, Mar 4').",
@@ -97,31 +100,44 @@ export default defineTool({
     const cutoff = Date.now() - minAge * 86_400_000;
     const cutoffDay = localDay(cutoff);
 
-    // Jump to a random bookmarked day that's old enough (lib/history-index.ts).
-    // Until the nightly crawl reaches that far back, use the oldest day it has.
+    // Jump to two random bookmarked days that are old enough (lib/history-index.ts):
+    // one page is often a single conversation (an argument can fill every
+    // candidate slot, and the daily post gets skipped). Until the nightly
+    // crawl reaches that far back, use the oldest day it has.
     const index = minAge > 0 ? await readHistoryIndex(conversationId) : {};
     const days = Object.keys(index).sort();
     const oldEnough = days.filter((d) => d <= cutoffDay);
-    const day = oldEnough.length ? oldEnough[Math.floor(Math.random() * oldEnough.length)] : days[0];
-    const page = day ? await fetchHistory(conversationId, { count: PAGE, cursor: index[day] }) : await recentStretch(conversationId);
-    if (!page) return "The phone didn't answer in time (it may be offline). Try again later.";
-    if (page.error && page.messages.length === 0) return `Couldn't read history: ${page.error}`;
+    const picks = oldEnough.length ? shuffle(oldEnough).slice(0, DAYS_SAMPLED) : days.slice(0, 1);
+    const pages = picks.length
+      ? (await Promise.all(picks.map((d) => fetchHistory(conversationId, { count: PAGE, cursor: index[d] })))).filter((p) => p !== null)
+      : [await recentStretch(conversationId)].filter((p) => p !== null);
+    if (!pages.length) return "The phone didn't answer in time (it may be offline). Try again later.";
+    if (pages.every((p) => p.error && p.messages.length === 0)) return `Couldn't read history: ${pages[0].error}`;
 
-    const quotable = page.messages.filter(isQuotable);
-    const aged = quotable.filter((m) => m.ts <= cutoff);
-    // Short of old lines (index still being built): take what the page has rather than nothing.
-    const pool = aged.length >= 5 ? aged : quotable;
-    const picked = shuffle(pool)
-      .slice(0, MAX_CANDIDATES)
-      .sort((a, b) => a.ts - b.ts);
-
+    // Each page's share of the candidates, so no single day fills the list.
+    const perPage = Math.ceil(MAX_CANDIDATES / pages.length);
+    const seen = new Set<string>();
+    let fellBack = false;
+    const picked: HistoryMessage[] = [];
+    for (const page of pages) {
+      const quotable = page.messages.filter(isQuotable);
+      const aged = quotable.filter((m) => m.ts <= cutoff);
+      // Short of old lines (index still being built): take what the page has rather than nothing.
+      const pool = aged.length >= 5 ? aged : quotable;
+      if (pool !== aged) fellBack = true;
+      for (const m of shuffle(pool).slice(0, perPage)) {
+        const id = `${m.ts}|${m.text}`;
+        if (!seen.has(id)) seen.add(id), picked.push(m);
+      }
+    }
+    picked.sort((a, b) => a.ts - b.ts);
 
     if (picked.length === 0) return "No usable messages in that stretch of history. Call again to sample a different day.";
 
     const line = (ts: number, who: string, text: string) => `[${dateFmt.format(new Date(ts))} — ${relativeAge(ts)}] ${who}: ${text.trim()}`;
     const out = [`${picked.length} candidate(s) from the chat's past. Pick the ONE funniest/dumbest and share it with who said it and roughly when:`];
     out.push(...picked.map((m) => line(m.ts, m.sender, m.text)));
-    if (minAge > 0 && picked.length && pool !== aged) out.push(`(History older than ${minAge} days isn't indexed yet, so these are more recent than usual.)`);
+    if (minAge > 0 && picked.length && fellBack) out.push(`(History older than ${minAge} days isn't indexed yet, so these are more recent than usual.)`);
     return out.join("\n");
   },
 });

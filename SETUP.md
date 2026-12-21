@@ -169,5 +169,6 @@ If nothing comes back, run `vercel logs --since 10m --query 'source:daemon'`. Yo
 | Logs say "re-pair needed" | The pairing was removed on the phone. Redo step 6. |
 | "Another session active" / messages missed | Two connectors are running. Make sure you scaled to 0 before `pair`/`list`, and that only one deployment's daemon runs. |
 | Bot sees photos as tiny or blurry | Check the "media fetched" log lines: `out_w`/`out_h` should be hundreds of pixels. |
+| Bot can't see a posted video | Check the connector's "video frames made" / "video frames failed" log lines. "has no full-size media" means the video was still uploading when it gave up waiting. |
 | Webhook 401s in logs | `WEBHOOK_SECRET` and `GM_WEBHOOK_SECRET` differ. Set both to the same value and redeploy. |
 | `/status` says the model is down | Without a local model that's normal: replies use `FALLBACK_MODEL` via AI Gateway. |

@@ -24,7 +24,8 @@ type InboundEvent = {
   sender?: { id: string; name: string; number?: string; isMe: boolean };
   text?: string;
   attachments?: string[];
-  media?: { key: string; mimeType: string; width: number; height: number }[];
+  /** Stashed images; `videoFrames` marks a posted video's frame sheet (connector/video.go). */
+  media?: { key: string; mimeType: string; width: number; height: number; videoFrames?: boolean }[];
   replyToMessageId?: string;
   participants?: string[];
   timestamp?: number;
@@ -71,11 +72,18 @@ function formatLine(evt: InboundEvent): string {
     minute: "2-digit",
   });
   const who = evt.sender?.isMe ? `${evt.sender.name || "Owner"} (the phone's owner)` : evt.sender?.name || "Someone";
-  const photos = evt.media?.length ?? 0;
-  // Media we couldn't attach (non-images, or images that failed to convert, e.g. HEIC)
-  const unattached = (evt.attachments ?? []).filter((m) => !m.startsWith("image/") || photos === 0);
+  // A posted video arrives as a picture of its frames (connector/video.go).
+  const sheets = evt.media?.filter((m) => m.videoFrames).length ?? 0;
+  const photos = (evt.media?.length ?? 0) - sheets;
+  // Media we couldn't attach (other files, or images that failed to convert, e.g. HEIC)
+  let videosShown = sheets;
+  const unattached = (evt.attachments ?? []).filter((m) => {
+    if (m.startsWith("video/") && videosShown > 0) return videosShown--, false;
+    return !m.startsWith("image/") || photos === 0;
+  });
   const attachments =
     (photos ? ` [sent ${photos === 1 ? "a photo" : `${photos} photos`}, attached]` : "") +
+    (sheets ? ` [sent ${sheets === 1 ? "a video" : `${sheets} videos`}: attached as a picture of 4 frames, start to end]` : "") +
     (unattached.length ? ` [sent ${unattached.join(", ")}]` : "");
   return `[${time}] ${who}: ${evt.text ?? ""}${attachments}`;
 }

@@ -49,7 +49,7 @@ It takes about 30–45 minutes. If you'd rather do it yourself, `SETUP.md` works
 
 - **Answer questions and look things up**, with sources. It searches the web, reads pages, and uses free data sources for sports scores, weather and more. For sites that only work in a real browser, it has one.
 - **Settle arguments fairly.** It states each side, checks the facts, and gives a verdict with sources. The phone's owner gets no special treatment.
-- **Look at photos**, including one sent together with the question.
+- **Look at photos**, including one sent together with the question, and **videos** (it sees four frames from start to end).
 - **Remember things** about the group ("bot remember that Sam is vegetarian"), in a shared notes document.
 - **Search the chat's history** on the phone, even from before the bot joined ("bot when did we last talk about the cabin trip?").
 - **Set reminders** ("bot remind us Friday at 7 to book the table"), including repeating ones.

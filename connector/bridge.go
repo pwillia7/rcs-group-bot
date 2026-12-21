@@ -41,7 +41,7 @@ type InboundEvent struct {
 	Sender           *Sender    `json:"sender,omitempty"`
 	Text             string     `json:"text,omitempty"`
 	Attachments      []string   `json:"attachments,omitempty"` // mime types of all media in the message
-	Media            []MediaRef `json:"media,omitempty"`       // images stashed in Redis for the agent
+	Media            []MediaRef `json:"media,omitempty"`       // images stashed in Redis for the agent (and posted videos' frame sheets)
 	ReplyToMessageID string     `json:"replyToMessageId,omitempty"`
 	Participants     []string   `json:"participants,omitempty"`
 	Timestamp        int64      `json:"timestamp,omitempty"` // unix ms
@@ -416,6 +416,7 @@ func (b *Bridge) processMessage(ctx context.Context, m *libgm.WrappedMessage, fo
 	var media []MediaRef
 	if len(attachments) > 0 {
 		media = b.stashImages(ctx, m.GetMessageID(), m.GetMessageInfo())
+		media = append(media, b.stashVideos(ctx, m.GetMessageID(), m.GetMessageInfo())...)
 		defer b.setPhotoPending(ctx, convID, false) // after the webhook has the photo
 	}
 	evt := InboundEvent{
