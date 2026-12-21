@@ -341,7 +341,17 @@ const fallbackToGateway: LanguageModelMiddleware = {
       let firstMs: number | undefined;
       const result = await qwenStreamWithDeadline(model, params, (ms) => (firstMs = ms));
       await recordBackend("qwen", "qwen", firstMs);
-      return result;
+      // A reply that came out as reasoning only gets one more go (retryEmptyReply);
+      // if Qwen can't, Claude answers, as for any failed Qwen call.
+      const again = async () => {
+        try {
+          return (await qwenStreamWithDeadline(model, thinkingOff(params))).stream;
+        } catch (error) {
+          if (params.abortSignal?.aborted) throw error;
+          return (await gatewayStream(params, `empty qwen reply, retry failed: ${errorText(error)}`)).stream;
+        }
+      };
+      return { ...result, stream: retryEmptyReply(result.stream, again) };
     } catch (error) {
       if (params.abortSignal?.aborted) throw error;
       let why: string;
@@ -357,6 +367,75 @@ const fallbackToGateway: LanguageModelMiddleware = {
     }
   },
 };
+
+/** Text that's only dots ("…"): no answer. */
+const isEllipsisOnly = (text: string) => /^[\s.…]*$/.test(text) && /[.…]/.test(text);
+
+/** A stream part as far as the empty-reply check needs it. */
+type ReplyPart = { type: string; delta?: string };
+
+/** The call said or did something the channel can use: reply text (not just dots) or a tool call. */
+const isUsableOutput = (part: ReplyPart, textSoFar: string) =>
+  part.type === "tool-call" || part.type === "tool-input-start" || (part.type === "text-delta" && !isEllipsisOnly(textSoFar) && /\S/.test(textSoFar));
+
+/**
+ * When a Qwen call finishes having written only reasoning (no reply text, no
+ * tool call), the turn ends in silence: the channel posts reply text only.
+ * A local reasoning model sometimes does this, typically late in a long turn.
+ * So the finish is held back, `retry` runs the call again (thinking off), and its
+ * parts carry on in the same stream, as if the first call had answered. One
+ * retry; if it fails the original finish goes through.
+ */
+export function retryEmptyReply<P extends ReplyPart>(
+  stream: ReadableStream<P>,
+  retry: () => Promise<ReadableStream<P>>,
+  log: (msg: string) => void = (m) => console.warn(m),
+): ReadableStream<P> {
+  const reader = stream.getReader();
+  let text = "";
+  let usable = false;
+  let reasoningChars = 0;
+  let tail: ReadableStreamDefaultReader<P> | undefined;
+  return new ReadableStream<P>({
+    // Loops until it emits a part or closes: a pull that enqueues nothing isn't called again.
+    async pull(controller) {
+      for (;;) {
+        if (tail) {
+          const next = await tail.read();
+          if (next.done) return controller.close();
+          // The retry's own stream opening; the first call already sent one.
+          if (next.value.type === "stream-start" || next.value.type === "response-metadata") continue;
+          return controller.enqueue(next.value);
+        }
+        const next = await reader.read();
+        if (next.done) return controller.close();
+        const part = next.value;
+        if (part.type === "text-delta") text += part.delta ?? "";
+        if (part.type === "reasoning-delta") reasoningChars += (part.delta ?? "").length;
+        if (!usable && isUsableOutput(part, text)) usable = true;
+        if (part.type !== "finish" || usable) return controller.enqueue(part);
+        log(`[models] qwen finished with no reply (${reasoningChars} chars of reasoning only); retrying with thinking off`);
+        try {
+          tail = (await retry()).getReader();
+          await reader.cancel().catch(() => undefined);
+        } catch (error) {
+          log(`[models] retry after an empty reply failed: ${errorText(error)}`);
+          return controller.enqueue(part);
+        }
+      }
+    },
+    cancel(reason) {
+      void tail?.cancel(reason);
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/** The same call with thinking off: Qwen writes its answer straight out. */
+const thinkingOff = (params: CallParams): CallParams => ({
+  ...params,
+  providerOptions: { ...params.providerOptions, qwen: { ...params.providerOptions?.qwen, reasoningEffort: "off" } },
+});
 
 const errorText = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 120);
 
