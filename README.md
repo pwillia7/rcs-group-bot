@@ -56,6 +56,7 @@ It takes about 30–45 minutes. If you'd rather do it yourself, `SETUP.md` works
 - **Send GIFs** ("bot send a gif of Michael Scott saying no"), as real animated attachments. No API key: it searches Tenor (then Giphy), or sends any GIF link it finds on the web.
 - **Make memes** ("bot drake meme: doing it by hand / letting the bot do it"). It finds any known meme on the web (memegen.link's templates with their exact text boxes, then imgflip) and draws the text with ImageMagick in the sandbox. Photos someone sent work too.
 - **Quick photo edits** with ImageMagick: crop, rotate, mirror, black and white, collages, a GIF from photos.
+- **Write documents and little web pages.** "bot write up the trip plan" gets a link to a readable page; "bot make a page with a wheel that picks who buys lunch" gets a working one (small games, calculators, quizzes). Ask for changes and the same link updates.
 - **Run polls** ("bot start a poll: Friday or Saturday?"). People vote by just texting the letter ("B"), can add options ("add Sunday"), and see results with "poll status".
 - **Post a daily "stupid quote"** dug up from the chat's past (optional, 9 AM).
 - **Keep a dashboard** (optional): a private website with the bot's status, every answer it gave and what it cost, a daily journal of the chat with the links people shared, and read-only copies of its memory and instructions. See [`dashboard/`](dashboard/README.md).
@@ -86,6 +87,7 @@ The bot answers a message when it **starts with "bot"**, or "hey bot", "ok bot",
 - **One chat only.** The connector reads only the conversation(s) you list in `ALLOWED_CONVERSATIONS`. Everything else on the phone is dropped on the spot, never logged and never sent anywhere.
 - **What goes to the AI:** messages addressed to the bot, up to 40 messages posted since it last replied (for context), and up to 4 recent photos. They're sent to your model provider (Anthropic via Vercel AI Gateway, or your own PC).
 - **What's stored:** recent un-addressed messages and photos are kept in your Redis for up to 3 days as context, then deleted. The bot's conversation history and its notes document live in your Vercel project. The Google session is stored encrypted.
+- **Documents the bot writes** are kept in your Redis for a year after their last change. Their links need no sign-in: anyone who has one can open the page.
 - **The chat log (optional, off by default).** With `CHAT_LOG=on` for the [dashboard](dashboard/)'s journal, every message in the chat is kept in your Redis for 90 days (`CHAT_LOG_DAYS`), and each day's messages go to the journal model once. Turn it on only if the group agrees.
 - **It's all yours.** Every piece runs in your own Vercel, Upstash and GitHub accounts. Nothing goes to the authors of this project.
 - The bot's messages appear as sent by the phone's owner (with the 🤖 prefix), because they are.
@@ -183,6 +185,7 @@ To change a PR that's still open ("bot, in that PR make it 9AM"), the `pr_editor
 
 - `web_search` (`agent/tools/web_search.ts`) uses AI Gateway's Exa search, fired by a tiny Haiku call, so it works whether the turn runs on Qwen or Claude. It costs about $0.007 per search, at most 4 a turn. Live scores, weather and crypto prices go to free APIs (the `looking-things-up` skill) with `web_fetch` instead; `agent/tools/web_fetch.ts` wraps eve's tool with a cap of 8 a turn.
 - `agent/extensions/browser/` adds [agent-browser](https://agent-browser.dev): a real Chromium in the Vercel Sandbox for JavaScript-heavy pages such as showtimes. `agent/sandbox.ts` preinstalls it in a prepared snapshot at deploy time.
+- `document` (`agent/tools/document.ts`) serves Markdown documents and interactive HTML pages at `/doc/<id>` on the bot's own address. Interactive pages run in a sandboxed frame that can't contact other sites or reach the bot's (`agent/lib/pages.ts`), and each is opened in the sandbox's browser after saving so the bot can fix its errors.
 - Every reply passes through `agent/lib/rcs-format.ts`, which converts Markdown to plain text (bold, headings, tables, links, code) because RCS bubbles don't render it.
 
 
