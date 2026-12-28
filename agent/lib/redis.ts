@@ -40,14 +40,12 @@ export const keys = {
   /** Last deployment the bot was told about in this conversation (see deployNote). */
   deployNoted: (conversationId: string) => `${prefix}:deploy-noted:${conversationId}`,
   /**
-   * JSON { sender, at } while a turn answering `sender` runs (cleared on turn.settled,
+   * JSON { sender, at, attributes } while a turn answering `sender` runs (cleared on turn.settled,
    * TTL as a backstop). Their quick un-"bot" follow-ups steer into that turn.
    */
   openRequest: (conversationId: string) => `${prefix}:open-request:${conversationId}`,
   /** Messages addressed to the bot that it reacted to and hasn't answered yet (lib/asks.ts). Hash: messageId -> Ask JSON. */
   asks: (conversationId: string) => `${prefix}:asks:${conversationId}`,
-  /** Set by send_gif: the GIF is the reply, so the turn's closing text is dropped. */
-  gifSent: (conversationId: string) => `${prefix}:gif-sent:${conversationId}`,
   /** The group chat, one list per local day (lib/chatlog.ts). */
   chatlog: (conversationId: string, day: string) => `${prefix}:chatlog:${conversationId}:${day}`,
   /** Phone-history bookmarks (lib/history-index.ts): day -> history cursor; the nightly crawl's progress; its run lock. */

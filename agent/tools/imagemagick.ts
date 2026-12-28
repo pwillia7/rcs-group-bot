@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { fetchPicture, FONTS, readOutput, run, stage, stageFiles, type Input } from "../lib/magick";
 import { postPicture } from "../lib/post-picture";
+import { postedNext } from "../lib/waiting";
 
 // ImageMagick on photos someone sent or picture links, in the sandbox
 // (lib/magick.ts): crop, resize, collage, rotate, flip, text, GIFs.
@@ -15,7 +16,7 @@ export default defineTool({
     "Inputs are saved as in1.<ext>, in2.<ext>... in order (`files` first, then `urls`); the tool's reply names them. `command` is everything after `magick` (ImageMagick 6 syntax) and must write out.jpg, out.png or out.gif. It runs in a shell: quote anything with > < ! ( ) % or spaces, e.g. \"in1.jpg in2.jpg +append -resize '1600x1600>' out.jpg\" or \"in1.jpg -flop out.jpg\" or \"-delay 50 -loop 0 in1.jpg in2.jpg -resize 600x600 out.gif\".",
     `Fonts: ${FONTS.impact} (meme Impact look), ${FONTS.thick}, ${FONTS.plain}.`,
     "With no out file, the command's printed output comes back to you instead (e.g. \"in1.jpg -format '%wx%h' info:\").",
-    "The result is posted right away; if that's all they asked for it's your whole reply: call no_reply after.",
+    "The result is posted right away; if that's all they asked for it's your whole reply: call no_reply after. If they also asked for something in words, reply with just that after it.",
   ].join("\n"),
   inputSchema: z.object({
     files: z.array(z.string()).max(8).optional().describe("Photo paths in the sandbox (attached photos: /workspace/.eve/attachments/...), in order."),
@@ -53,7 +54,7 @@ export default defineTool({
       if (!out) return result.stdout ? `Output:\n${result.stdout.slice(0, 3000)}` : `It wrote no out.jpg, out.png or out.gif and printed nothing. ${staged}`;
       if (out.bytes.length > 15 * 1024 * 1024) return "The result is over 15 MB, too big to send: make it smaller (-resize, fewer frames, -colors 128 for a GIF).";
       await postPicture({ conv, bytes: out.bytes, mimeType: out.mimeType, ext: out.name.split(".")[1], caption });
-      return "Posted; it appears in the chat in a few seconds. If that was all they asked for, it is your whole reply: call no_reply now.";
+      return `Posted; it appears in the chat in a few seconds. ${postedNext("the picture")}`;
     } catch (error) {
       console.warn("[imagemagick] failed", error);
       return `ImageMagick failed: ${error instanceof Error ? error.message : String(error)}`;

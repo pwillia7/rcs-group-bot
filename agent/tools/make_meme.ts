@@ -7,6 +7,7 @@ import { captionArgs, fetchPicture, FONTS, readOutput, run, sh, size, stage, sta
 import { findTemplate, searchTemplates, type Slot, type Template } from "../lib/meme-templates";
 import { replyEmoji } from "../lib/models";
 import { postPicture } from "../lib/post-picture";
+import { postedNext } from "../lib/waiting";
 import { pushOutbox } from "../lib/redis";
 
 // Memes drawn with ImageMagick in the sandbox (lib/magick.ts), on a template
@@ -37,7 +38,7 @@ export default defineTool({
     "No `lines` with `meme` posts the meme's own picture as it is.",
     "A photo someone sent as the meme: `file` with its attached file path (/workspace/.eve/attachments/...) instead of `meme`, with `lines` (1 = top, 2 = top and bottom).",
     "The joke goes in `lines`, drawn on the picture; `caption` is only an optional chat message sent with it.",
-    "The meme is posted right away; if that's all they asked for it's your whole reply: call no_reply after.",
+    "The meme is posted right away; if that's all they asked for it's your whole reply: call no_reply after. If they also asked for something in words, reply with just that after it.",
   ].join("\n"),
   inputSchema: z.object({
     search: z.string().optional().describe("List memes matching this text with their number of text boxes (empty string lists the popular ones). Nothing is posted."),
@@ -78,7 +79,7 @@ export default defineTool({
           if (!text.length) {
             const emoji = await replyEmoji();
             await pushOutbox({ id: `meme:${randomUUID()}`, conversationId: conv, mediaUrl: template.image, text: caption ? `${emoji} ${caption}` : emoji });
-            return `Posted the original (${template.name}); it appears in the chat in a few seconds. It is your whole reply: call no_reply now.`;
+            return `Posted the original (${template.name}); it appears in the chat in a few seconds. ${postedNext("the meme")}`;
           }
         }
         const input = await fetchPicture(template ? template.image : url!);
@@ -123,7 +124,7 @@ export default defineTool({
       await sandbox.run({ command: `rm -rf ${dir}` });
       await postPicture({ conv, bytes: out.bytes, mimeType: out.mimeType, ext: "jpg", caption });
       console.log(`[make_meme] posted ${template ? `${template.source} ${template.id}` : "a picture"}: ${text.join(" / ")}`);
-      return `Posted the meme${template ? ` (${template.name})` : ""}; it appears in the chat in a few seconds. It is your whole reply: call no_reply now.`;
+      return `Posted the meme${template ? ` (${template.name})` : ""}; it appears in the chat in a few seconds. ${postedNext("the meme")}`;
     } catch (error) {
       console.warn("[make_meme] failed", error);
       return `Making the meme failed: ${error instanceof Error ? error.message : String(error)}`;

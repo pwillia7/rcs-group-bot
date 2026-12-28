@@ -7,10 +7,12 @@ import { noteAsk, settleAsks } from "../lib/asks";
 import { logEntry } from "../lib/chatlog";
 import { claimInbound, finishInbound, releaseInbound, restoreBacklog, takeBacklog } from "../lib/inbound";
 import { classifyPhotoRef, RECENT_PICTURE_MS, waitForPhoto } from "../lib/photo-wait";
-import { getModelMode, isBotText, modelLabel, stripBotMarker, pickBackend, qwenHealthy, qwenSlow, replyEmoji, setModelMode, type ModelMode } from "../lib/models";
+import { getModelMode, isBotText, isNoReplyText, modelLabel, stripBotMarker, pickBackend, qwenHealthy, qwenSlow, replyEmoji, setModelMode, type ModelMode } from "../lib/models";
 import { keys, pushCapped, pushOutbox, redis, type ConnectorState } from "../lib/redis";
 import { toRcsText } from "../lib/rcs-format";
 import { applyIntent, findPoll, parseIntent } from "../lib/polls";
+import { TRIGGER } from "../lib/trigger";
+import { requestAttributes, requestIssuer, type RequestAttributes } from "../lib/waiting";
 
 // Inbound event posted by the Go connector (connector/bridge.go InboundEvent).
 type InboundEvent = {
@@ -38,13 +40,6 @@ type State = {
   isGroup: boolean;
 };
 
-// Address-style only: the message must START with "bot" (optionally after a greeting
-// like "hey"/"ok"/"yo"), or contain an explicit "@bot". Talking *about* the bot
-// ("what should the bot do?") doesn't trigger it.
-const TRIGGER = new RegExp(
-  process.env.BOT_TRIGGER ?? String.raw`^\s*(?:(?:hey|hi|yo|ok|okay|ay|aye|so|um|oh)[\s,!.]+)?@?bot\b|(?:^|[^\w@])@bot\b`,
-  "i",
-);
 const BACKLOG_MAX = 40;
 const MAX_IMAGES = 4; // images attached per turn (most recent)
 const MAX_SMS_CHUNK = 1500;
@@ -144,7 +139,7 @@ async function deployNote(conv: string): Promise<string> {
  */
 function waitedNote(sentAt: number): string {
   const time = new Date(sentAt).toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
-  return `[System note: this message was sent at ${time}, while you were busy with an earlier request, and waited until you finished it. It's later now than its timestamp.]\n\n`;
+  return `[System note: this message was sent at ${time}, while you were busy with an earlier request, and waited until you finished it. It's later now than its timestamp. Do what this message asks; every other request gets its own turn.]\n\n`;
 }
 
 function chunk(text: string): string[] {
@@ -216,9 +211,12 @@ async function handleCommand(evt: InboundEvent, text: string, end: () => Promise
 }
 
 /** Per-sender identity from the HMAC-verified connector. `isOwner` gates owner-only capabilities such as self-modification (draft PRs). */
-function senderAuth(evt: InboundEvent) {
+// `issuer` makes each request its own principal for eve, so two waiting requests
+// from one person don't run as one turn (lib/waiting.ts); `principalId` stays the person's.
+function senderAuth(evt: InboundEvent, requestId = evt.messageId ?? "") {
   return {
     authenticator: "gm-connector",
+    issuer: requestIssuer(requestId),
     principalType: "user" as const,
     principalId: `gm:${evt.sender?.id ?? "unknown"}`,
     attributes: { isOwner: evt.sender?.isMe === true ? "true" : "false", name: evt.sender?.name ?? "" },
@@ -229,12 +227,15 @@ function channelState(evt: InboundEvent): State {
   return { conversationId: evt.conversationId ?? "", conversationName: evt.conversationName ?? "", isGroup: evt.isGroup ?? true };
 }
 
-/** Is this un-"bot" message the same person adding to the request the bot is working on right now? */
-async function isFollowUp(evt: InboundEvent): Promise<boolean> {
-  const open = await redis().get<{ sender: string; at: number }>(keys.openRequest(evt.conversationId!));
-  if (!open || !evt.sender?.id || open.sender !== evt.sender.id) return false;
+/** keys.openRequest */
+type OpenRequest = { sender: string; at: number; attributes: RequestAttributes };
+
+/** The open request this un-"bot" message adds to: same person, moments after it. */
+async function followUpTo(evt: InboundEvent): Promise<OpenRequest | null> {
+  const open = await redis().get<OpenRequest>(keys.openRequest(evt.conversationId!));
+  if (!open || !evt.sender?.id || open.sender !== evt.sender.id || !open.attributes) return null;
   const at = evt.timestamp ?? Date.now();
-  return at >= open.at && at - open.at <= FOLLOW_UP_MS;
+  return at >= open.at && at - open.at <= FOLLOW_UP_MS ? open : null;
 }
 
 export default defineChannel<State>({
@@ -330,11 +331,14 @@ export default defineChannel<State>({
           }
         }
 
-        if (!triggered && text && !evt.media?.length && !isBotText(text) && (await isFollowUp(evt))) {
+        const open = !triggered && text && !evt.media?.length && !isBotText(text) ? await followUpTo(evt) : null;
+        if (open) {
           // Steer: eve adds it to the running turn (a tool already running finishes first).
+          // With the request's own issuer it joins that request, running or still waiting, and no other.
+          const auth = senderAuth(evt, open.attributes.request);
           console.log(`[gmessages] follow-up from ${evt.sender?.name ?? "?"} steered into the running turn`);
           await from(conv).send(`Follow-up from the same person, part of the request you're working on:\n${line}`, {
-            auth: senderAuth(evt),
+            auth: { ...auth, attributes: { ...auth.attributes, ...open.attributes } },
             idempotencyKey: `gm:${evt.messageId}`,
             turnPolicy: "steer",
             state: channelState(evt),
@@ -380,8 +384,7 @@ export default defineChannel<State>({
         const ref = evt.media?.length ? "none" : classifyPhotoRef(commandText);
         const before = await redis().llen(keys.recent(conv));
         // Independent of the photo: started now, used after the wait.
-        // (Deleting gif-sent: a stale flag from a turn that ended without text must not mute this one.)
-        const prep = Promise.all([deployNote(conv), redis().del(keys.gifSent(conv))]);
+        const prep = deployNote(conv);
         prep.catch(() => undefined); // awaited below; don't report it as unhandled meanwhile
         let waited = { waitedMs: 0, sawPending: false };
         if (!evt.media?.length) {
@@ -412,7 +415,7 @@ export default defineChannel<State>({
         const refs = [...media, ...(evt.media ?? [])].slice(-MAX_IMAGES);
         const blobs = refs.length ? await redis().mget<(string | null)[]>(...refs.map((m) => keys.media(m.key))) : [];
         const files = blobs.flatMap((b64) => (b64 ? [{ type: "file" as const, data: Buffer.from(b64, "base64"), mediaType: "image/jpeg" }] : []));
-        const [note] = await prep;
+        const note = await prep;
         const message =
           note +
           (waiting ? waitedNote(at) : "") +
@@ -423,15 +426,13 @@ export default defineChannel<State>({
                 sentAfter.length ? `\n\nSent right after it (part of the same request):\n${sentAfter.join("\n")}` : "",
               ].join("")
             : line);
+        const attributes = requestAttributes(evt.messageId, at);
         try {
           await source.send(files.length ? [{ type: "text" as const, text: message }, ...files] : message, {
-            // eve folds adjacent queued messages with the same auth into one
-            // turn; each "bot ..." is its own request, so give each its own
-            // auth. Otherwise two requests from one person, both waiting
-            // behind a long turn, run as one turn and the model can answer
-            // only the first. Steering matches the principal only, so
-            // follow-ups still join.
-            auth: { ...senderAuth(evt), attributes: { ...senderAuth(evt).attributes, request: evt.messageId } },
+            // eve joins adjacent queued messages from one principal into one
+            // turn; each "bot ..." is its own request, so senderAuth gives each
+            // its own issuer. Different attributes alone don't keep them apart.
+            auth: { ...senderAuth(evt), attributes: { ...senderAuth(evt).attributes, ...attributes } },
             idempotencyKey: `gm:${evt.messageId}`,
             state: channelState(evt),
           });
@@ -447,7 +448,7 @@ export default defineChannel<State>({
         // Only after the send: a follow-up that arrived before it is already in `sentAfter`.
         // Nothing after the send may fail the request: a retry would take the next backlog.
         await redis()
-          .set(keys.openRequest(conv), JSON.stringify({ sender: evt.sender?.id ?? "", at }), { px: FOLLOW_UP_MS * 4 })
+          .set(keys.openRequest(conv), JSON.stringify({ sender: evt.sender?.id ?? "", at, attributes } satisfies OpenRequest), { px: FOLLOW_UP_MS * 4 })
           .catch((err) => console.warn("[gmessages] marking the open request failed", err));
         return new Response(null, { status: 202 });
       } catch (err) {
@@ -536,7 +537,10 @@ export default defineChannel<State>({
       // The request is answered: later messages go back to being backlog.
       const conversationId = ctx.channel.continuation?.token;
       if (!conversationId) return;
-      await redis().del(keys.openRequest(conversationId));
+      // Unless a newer request replaced it: that one still waits, and takes its own follow-ups.
+      const open = await redis().get<OpenRequest>(keys.openRequest(conversationId));
+      const settled = ctx.session.auth.current?.attributes?.request;
+      if (open && (!open.attributes?.request || open.attributes.request === settled)) await redis().del(keys.openRequest(conversationId));
       // Its messages are done (their reaction stays); the next one waiting gets 👀 (lib/asks.ts).
       try {
         const senders = deliveries(ctx.view, { turnId: event.data.turnId }).flatMap((d) => (d.principal?.id ? [d.principal.id] : []));
@@ -554,8 +558,11 @@ export default defineChannel<State>({
       if (data.kind !== "text" || data.phase !== "reply" || typeof data.value !== "string") return;
       const conversationId = ctx.channel.continuation?.token;
       if (!conversationId || !data.value.trim()) return;
-      // A GIF was the reply this turn (send_gif); don't follow it with chatter.
-      if (await redis().del(keys.gifSent(conversationId))) return;
+      // The model sometimes writes "no_reply" as text instead of calling the tool.
+      if (isNoReplyText(data.value)) {
+        console.warn(`[gmessages] not sending the no_reply tool's name: ${JSON.stringify(data.value)}`);
+        return;
+      }
       const base = `${ctx.session.id}:${ctx.position.line}:${ctx.position.index}`;
       const parts = chunk(toRcsText(data.value));
       // Mark who wrote it (Qwen or Claude); the connector skips its own 🤖 then.

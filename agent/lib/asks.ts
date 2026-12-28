@@ -87,11 +87,12 @@ export async function chooseReaction(
   conv: string,
   sender: string | undefined,
   emoji: string,
-  opts: { r?: Redis; send?: Send; now?: number } = {},
+  opts: { r?: Redis; send?: Send; now?: number; messageId?: string } = {},
 ): Promise<Ask | "several" | undefined> {
   if (!sender) return undefined;
-  const { r = redis(), send = send0, now = Date.now() } = opts;
-  const open = (await listAsks(conv, r)).filter((a) => a.sender === sender && isLive(a, now));
+  const { r = redis(), send = send0, now = Date.now(), messageId } = opts;
+  // The turn knows which message it answers; their others wait for their own turns.
+  const open = (await listAsks(conv, r)).filter((a) => a.sender === sender && isLive(a, now) && (!messageId || a.messageId === messageId));
   // With two requests open from one person (say a question and something to
   // do), a reaction can't tell which it's for: it would land on the oldest,
   // and a following no_reply would leave that request unanswered.

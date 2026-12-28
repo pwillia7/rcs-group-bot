@@ -87,3 +87,13 @@ test("react: with two requests open from the same person it reacts to neither", 
   assert.equal(await chooseReaction("c", "gm:p", "😂", opts(2)), "several");
   assert.deepEqual(said(), []);
 });
+
+test("a turn that knows its message reacts on it, even when the same person has another waiting", async () => {
+  const { opts, said } = setup();
+  await noteAsk("c", { messageId: "m1", sender: "gm:a" }, false, opts(0));
+  await noteAsk("c", { messageId: "m2", sender: "gm:a" }, false, opts(1000));
+  said();
+  assert.equal(await chooseReaction("c", "gm:a", "😂", opts(2000)), "several");
+  await chooseReaction("c", "gm:a", "😂", { ...opts(2000), messageId: "m2" });
+  assert.deepEqual(said(), ["switch 😂 m2"]);
+});
