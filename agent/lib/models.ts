@@ -314,7 +314,7 @@ export function dropOldPictures(prompt: Prompt): Prompt {
  */
 const fallbackToGateway: LanguageModelMiddleware = {
   specificationVersion: "v4",
-  transformParams: async ({ params }) => ({ ...params, prompt: dropOldPictures(params.prompt) }),
+  transformParams: async ({ params }) => ({ ...params, prompt: dropNoReplyText(dropOldPictures(params.prompt)) }),
   wrapGenerate: async ({ doGenerate, params }) => {
     const slow = await slowReason();
     if (slow) {
@@ -367,6 +367,19 @@ const fallbackToGateway: LanguageModelMiddleware = {
     }
   },
 };
+
+/** Text that's only the no_reply tool's name, written instead of called. Plain "No reply." is a real answer. */
+export const isNoReplyText = (text: string) => /^\W*no[_-]reply\W*$/i.test(text);
+
+/** The prompt without earlier replies that were only "no_reply" as text, so the model doesn't copy them. */
+export function dropNoReplyText(prompt: Prompt): Prompt {
+  return prompt.flatMap((m): Prompt => {
+    if (m.role !== "assistant") return [m];
+    const content = m.content.filter((part) => part.type !== "text" || !isNoReplyText(part.text));
+    if (content.length === m.content.length) return [m];
+    return content.some((part) => part.type !== "reasoning") ? [{ ...m, content }] : [];
+  });
+}
 
 /** Text that's only dots ("…"): no answer. */
 const isEllipsisOnly = (text: string) => /^[\s.…]*$/.test(text) && /[.…]/.test(text);
@@ -471,7 +484,7 @@ export function claudeModel() {
       specificationVersion: "v4",
       // Same as Qwen: pictures only on this turn's message, and a turn that
       // switches backends sees the same history.
-      transformParams: async ({ params }) => ({ ...params, prompt: dropOldPictures(params.prompt) }),
+      transformParams: async ({ params }) => ({ ...params, prompt: dropNoReplyText(dropOldPictures(params.prompt)) }),
       wrapGenerate: async ({ doGenerate }) => {
         await recordBackend("claude", await claudeTurnReason());
         return doGenerate();

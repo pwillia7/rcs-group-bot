@@ -4,6 +4,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { keys, pushOutbox, redis } from "../lib/redis";
+import { hideWaiting, requestOf } from "../lib/waiting";
 
 type HistoryResult = {
   messages: { ts: number; sender: string; text: string }[];
@@ -75,6 +76,8 @@ export default defineTool({
     await redis().del(keys.rpc(replyKey));
     // The connector is Go: a page with nothing in it can come back as `messages: null`.
     result.messages ??= [];
+    // The phone also has the requests sent since this one: they wait for their own turn.
+    result.messages = hideWaiting(result.messages, requestOf(ctx).sentAt);
     if (result.error && result.messages.length === 0) return `Couldn't read history: ${result.error}`;
 
     // Compact text, not JSON: far fewer tokens for the model.

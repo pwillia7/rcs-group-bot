@@ -5,7 +5,8 @@ import { z } from "zod";
 
 import { searchGifs } from "../lib/gifs";
 import { replyEmoji } from "../lib/models";
-import { keys, pushOutbox, redis } from "../lib/redis";
+import { pushOutbox } from "../lib/redis";
+import { postedNext } from "../lib/waiting";
 
 // Posts an animated GIF (or any image/short video) to the group as a real
 // attachment. The connector downloads the URL and uploads it to Google
@@ -13,7 +14,7 @@ import { keys, pushOutbox, redis } from "../lib/redis";
 // public search page, falling back to Giphy's.
 export default defineTool({
   description:
-    "Post an animated GIF to the group chat as a real attachment. Give `query` to search (Tenor, then Giphy; no content filter beyond the site's default) or `url` to send a specific GIF/image/video you found some other way (any public https link, e.g. from web_search). Use `preview: true` first to see the top results' descriptions when the pick matters, then send with `pick`. The GIF is posted right away. If all they asked for was the GIF, it is your whole reply: leave `answer` off and call no_reply (any text after it is dropped). If they also asked something you must answer in text (\"send a gif and tell me who that is\"), set `answer: true` and then reply with just that answer, not commentary on the GIF. You can't see the GIF itself, only its description.",
+    "Post an animated GIF to the group chat as a real attachment. Give `query` to search (Tenor, then Giphy; no content filter beyond the site's default) or `url` to send a specific GIF/image/video you found some other way (any public https link, e.g. from web_search). Use `preview: true` first to see the top results' descriptions when the pick matters, then send with `pick`. The GIF is posted right away. If all they asked for was the GIF, it is your whole reply: call no_reply after. If they also asked for something in words (\"send a gif and tell me who that is\"), then reply with just that answer, not commentary on the GIF. You can't see the GIF itself, only its description.",
   inputSchema: z.object({
     query: z
       .string()
@@ -43,14 +44,8 @@ export default defineTool({
       .max(300)
       .optional()
       .describe("Optional short text sent with the GIF."),
-    answer: z
-      .boolean()
-      .optional()
-      .describe(
-        "true when the request also asks a question you'll answer in text after the GIF. Otherwise your text after the GIF is dropped.",
-      ),
   }),
-  async execute({ query, url, pick = 1, preview, caption, answer }, ctx) {
+  async execute({ query, url, pick = 1, preview, caption }, ctx) {
     if (!query && !url) return "Give a query or a url.";
     const spaceId = ctx.conversation?.space?.id ?? "";
     const conv = spaceId.startsWith("gmessages:")
@@ -88,10 +83,6 @@ export default defineTool({
       // Marked with the emoji of the model that chose it, like a text reply.
       text: caption ? `${await replyEmoji()} ${caption}` : await replyEmoji(),
     });
-    if (answer) {
-      return `Queued the GIF (${chosen.description || chosen.url}); it appears in the chat in a few seconds. Now reply with just the answer they asked for; don't mention or describe the GIF.`;
-    }
-    await redis().set(keys.gifSent(conv), "1", { ex: 300 });
-    return `Queued the GIF (${chosen.description || chosen.url}); it appears in the chat in a few seconds. The GIF is your whole reply: call no_reply now (any text you write is dropped).`;
+    return `Queued the GIF (${chosen.description || chosen.url}); it appears in the chat in a few seconds. ${postedNext("the GIF")}`;
   },
 });

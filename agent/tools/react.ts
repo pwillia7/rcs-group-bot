@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { chooseReaction } from "../lib/asks";
+import { requestOf } from "../lib/waiting";
 
 /** One emoji (a flag, a skin tone or a ZWJ sequence counts as one). */
 export function isOneEmoji(s: string): boolean {
@@ -25,9 +26,9 @@ export default defineTool({
     const spaceId = ctx.conversation?.space?.id ?? "";
     const conv = spaceId.startsWith("gmessages:") ? spaceId.slice("gmessages:".length) : "";
     if (!conv) return "Reactions only work in the group chat.";
-    const ask = await chooseReaction(conv, ctx.session.auth.current?.principalId, e);
+    const ask = await chooseReaction(conv, ctx.session.auth.current?.principalId, e, { messageId: requestOf(ctx).id });
     if (ask === "several")
-      return "Not reacted: they have more than one request open with you, and a reaction can't tell which. Finish each request (do what they asked, answer each question) instead; don't call no_reply until all of them are done.";
+      return "Not reacted: they have more than one request open with you, and a reaction can't tell which. Do what this message asks instead.";
     if (!ask) return "Nothing to react to: only a message that addressed you gets a reaction. Reply in text if anything.";
     return `Reacted ${e} to their message.`;
   },
