@@ -60,23 +60,62 @@ func (r *feedRig) got() []string { r.mu.Lock(); defer r.mu.Unlock(); return slic
 
 const incoming, outgoing = gmproto.MessageStatusType_INCOMING_COMPLETE, gmproto.MessageStatusType_OUTGOING_COMPLETE
 
-func TestStalledFeedReconnectsAndForwards(t *testing.T) {
+func TestMissedMessagesAreForwardedAndPolled(t *testing.T) {
 	r := newFeedRig(t)
-	r.phone = []*gmproto.Message{feedMsg("b", time.Minute, outgoing), feedMsg("a", 2*time.Minute, incoming)}
+	r.b.feed.lastPush = time.Now().Add(-2 * time.Minute)
+	r.phone = []*gmproto.Message{feedMsg("b", time.Minute, outgoing), feedMsg("a", 90*time.Second, incoming)}
+	r.b.checkFeed(context.Background())
+	if !slices.Equal(r.got(), []string{"a", "b"}) || !r.b.feed.polling(time.Now()) {
+		t.Fatalf("forwarded %v, polling %v", r.got(), r.b.feed.polling(time.Now()))
+	}
+	// While polling, a message that just came in isn't left for the next beat.
+	r.phone = append(r.phone, feedMsg("c", time.Second, incoming))
+	r.b.checkFeed(context.Background())
+	r.b.checkFeed(context.Background())
+	if !slices.Equal(r.got(), []string{"a", "b", "c"}) || r.reconnects != 0 || len(r.b.restart) != 0 {
+		t.Fatalf("forwarded %v, reconnects %d, restarts %d", r.got(), r.reconnects, len(r.b.restart))
+	}
+}
+
+// Messages were dropped, then pushes came back before the next beat: still a gap.
+func TestGapBeforeANewPushIsFound(t *testing.T) {
+	r := newFeedRig(t)
+	live := feedMsg("live", 5*time.Second, incoming)
+	r.b.handleEvent(context.Background(), &libgm.WrappedMessage{Message: live})
+	r.phone = []*gmproto.Message{live, feedMsg("dropped", 100*time.Second, incoming)}
+	r.b.checkFeed(context.Background())
+	if !slices.Contains(r.got(), "dropped") {
+		t.Fatalf("forwarded %v", r.got())
+	}
+}
+
+func TestPushLimitAlertsStartAndEndPolling(t *testing.T) {
+	r := newFeedRig(t)
+	alert := func(a gmproto.AlertType) {
+		r.b.handleEvent(context.Background(), &gmproto.UserAlertEvent{AlertType: a})
+	}
+	in := func(d time.Duration) bool { return r.b.feed.polling(time.Now().Add(d)) }
+	if in(0) {
+		t.Fatal("polling without a reason")
+	}
+	alert(gmproto.AlertType_PUSH_THROTTLE_STARTED)
+	if !in(feedPollLimited - time.Minute) {
+		t.Fatal("not polling during a limit")
+	}
+	alert(gmproto.AlertType_PUSH_THROTTLE_ENDED)
+	if !in(0) || in(time.Minute) {
+		t.Fatal("polling should end soon after the limit does")
+	}
+}
+
+func TestDeadFeedReconnectsOnce(t *testing.T) {
+	r := newFeedRig(t) // started an hour ago, no push since
+	r.phone = []*gmproto.Message{feedMsg("a", time.Minute, incoming)}
+	r.b.checkFeed(context.Background())
+	r.phone = append(r.phone, feedMsg("b", time.Second, incoming))
 	r.b.checkFeed(context.Background())
 	if r.reconnects != 1 || !slices.Equal(r.got(), []string{"a", "b"}) {
 		t.Fatalf("reconnects %d, forwarded %v", r.reconnects, r.got())
-	}
-	// Nothing new: neither again.
-	r.b.checkFeed(context.Background())
-	if r.reconnects != 1 || len(r.got()) != 2 || len(r.b.restart) != 0 {
-		t.Fatalf("second check acted: reconnects %d, forwarded %v", r.reconnects, r.got())
-	}
-	// Missing messages again: restart, and leave them to the next process.
-	r.phone = append(r.phone, feedMsg("c", time.Minute, incoming))
-	r.b.checkFeed(context.Background())
-	if seen, _ := r.b.store.Has(context.Background(), "seen", "c"); len(r.b.restart) != 1 || r.reconnects != 1 || seen {
-		t.Fatalf("restarts %d, reconnects %d, seen %v", len(r.b.restart), r.reconnects, seen)
 	}
 }
 
@@ -84,11 +123,6 @@ func TestHealthyFeedIsLeftAlone(t *testing.T) {
 	r := newFeedRig(t)
 	pushed := feedMsg("pushed", 3*time.Minute, outgoing)
 	r.b.handleEvent(context.Background(), &libgm.WrappedMessage{Message: pushed})
-	r.b.checkFeed(context.Background())
-	if r.fetches != 0 {
-		t.Fatal("asked the phone although a message had just come in")
-	}
-	r.b.feed.lastPush = time.Now().Add(-time.Hour)
 	r.phone = []*gmproto.Message{
 		pushed,
 		feedMsg("just-sent", 5*time.Second, incoming),
@@ -127,7 +161,7 @@ func TestReplayedMessageStillCountsAsMissed(t *testing.T) {
 	r.b.handleEvent(context.Background(), &libgm.WrappedMessage{Message: m, IsOld: true})
 	r.phone = []*gmproto.Message{m}
 	r.b.checkFeed(context.Background())
-	if r.reconnects != 1 || !slices.Equal(r.got(), []string{"old"}) {
-		t.Fatalf("reconnects %d, forwarded %v", r.reconnects, r.got())
+	if !slices.Equal(r.got(), []string{"old"}) {
+		t.Fatalf("forwarded %v", r.got())
 	}
 }

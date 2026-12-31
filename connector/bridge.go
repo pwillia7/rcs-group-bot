@@ -145,6 +145,8 @@ func (b *Bridge) handleEvent(ctx context.Context, raw any) {
 	case *events.AuthTokenRefreshed, *events.PairSuccessful:
 		go b.saveSession(ctx)
 	case *gmproto.UserAlertEvent:
+		b.log.Info().Str("alert", evt.GetAlertType().String()).Msg("phone alert")
+		b.pushLimit(evt.GetAlertType())
 		switch evt.GetAlertType() {
 		case gmproto.AlertType_BROWSER_INACTIVE, gmproto.AlertType_BROWSER_INACTIVE_FROM_TIMEOUT,
 			gmproto.AlertType_BROWSER_INACTIVE_FROM_INACTIVITY:

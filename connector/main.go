@@ -371,6 +371,7 @@ func cmdServe(ctx context.Context, cfg Config, store Store, log zerolog.Logger) 
 	defer save.Stop()
 	defer beat.Stop()
 	b.heartbeat(ctx)
+	go b.pollFeed(ctx)
 	for {
 		select {
 		case <-ctx.Done():
