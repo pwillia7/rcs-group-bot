@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { captionArgs, fetchPicture, FONTS, readOutput, run, sh, size, stage, stageFiles, type TextBox } from "../lib/magick";
+import { fetchPicture } from "../lib/fetch-picture";
+import { captionArgs, FONTS, readOutput, run, sh, size, stage, stageFiles, type TextBox } from "../lib/magick";
 import { findTemplate, searchTemplates, type Slot, type Template } from "../lib/meme-templates";
 import { replyEmoji } from "../lib/models";
 import { postPicture } from "../lib/post-picture";

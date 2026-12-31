@@ -1,6 +1,7 @@
 import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
 
+import { workerApproval } from "./lib/big-work";
 import { conversationFrom } from "./lib/conversation";
 import { claudeModel, CONTEXT_WINDOW, FALLBACK_MODEL, pickBackend, qwenModel } from "./lib/models";
 
@@ -19,6 +20,8 @@ export default defineAgent({
     }
     return { model: claudeModel(info), reasoning: "low", modelContextWindowTokens: CONTEXT_WINDOW };
   }),
+  // Background workers: with your own Qwen only in overnight rounds, one at a time (lib/big-work.ts).
+  approval: workerApproval,
   // Summaries always run on Claude. On 2026-11-21 a Qwen compaction spent the whole
   // 8192-token cap reasoning, returned an empty summary, and parked the session.
   // Compaction is rare (history near the window), so the Gateway cost is small.

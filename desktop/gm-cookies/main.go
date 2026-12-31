@@ -6,6 +6,12 @@
 // admin route. The connector then refreshes its existing pairing (no emoji) or,
 // if the pairing is gone, starts a re-pair and sends the emoji to ntfy.
 //
+// Google rejects the cookies about 2 h after they're read, so while the
+// connector is healthy the helper also sends fresh ones once they're older than
+// -refresh-after (90 min): a "refresh", which the connector swaps into the live
+// session without restarting. Without this, the bot is deaf for a minute or two
+// every 2 h, until the next check notices the 401.
+//
 //	gm-cookies.exe -login     one-time: sign into Google in the dedicated profile
 //	gm-cookies.exe            check state; push cookies only if needed (scheduled)
 //	gm-cookies.exe -force     push cookies now, even if the connector is healthy
@@ -51,6 +57,8 @@ func main() {
 		secretFile = flag.String("secret-file", filepath.Join(exeDir, "admin-secret.txt"), "file with GM_ADMIN_SECRET")
 		chrome     = flag.String("chrome", `C:\Program Files\Google\Chrome\Application\chrome.exe`, "Chrome executable")
 		logFile    = flag.String("log", "", "append log output to this file (scheduled runs)")
+		refreshAge = flag.Duration("refresh-after", 90*time.Minute, "send fresh cookies once the connector's are this old (0 = only when it needs them)")
+		retryAfter = flag.Duration("refresh-retry", 15*time.Minute, "wait this long before trying a refresh again")
 	)
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
@@ -84,13 +92,20 @@ func main() {
 		State     string `json:"state"`
 		Reason    string `json:"reason"`
 		Heartbeat int64  `json:"heartbeat"`
+		CookiesAt int64  `json:"cookiesAt"` // 0: unknown (refresh)
 	}
 	if err := signedPost(*api+"/gm/admin/state", secret, map[string]any{}, &state); err != nil {
 		log.Fatalf("get state: %v", err)
 	}
-	log.Printf("connector state=%s heartbeat=%ds ago %s", state.State, time.Now().Unix()-state.Heartbeat, state.Reason)
+	now := time.Now()
+	age := "unknown"
+	if state.CookiesAt > 0 {
+		age = now.Sub(time.Unix(state.CookiesAt, 0)).Round(time.Minute).String()
+	}
+	log.Printf("connector state=%s heartbeat=%ds ago cookies=%s %s", state.State, now.Unix()-state.Heartbeat, age, state.Reason)
 	needed := state.State == "need-cookies" || state.State == "need-pair"
-	if !needed && !*force {
+	refresh := !needed && !*force && dueForRefresh(state.State, state.CookiesAt, now, *refreshAge) && !triedRecently(exeDir, now, *retryAfter)
+	if !needed && !*force && !refresh {
 		return
 	}
 
@@ -98,10 +113,42 @@ func main() {
 	if err != nil {
 		log.Fatalf("read cookies: %v", err)
 	}
-	if err := signedPost(*api+"/gm/admin/cookies", secret, map[string]any{"cookies": cookies, "force": *force}, nil); err != nil {
+	if refresh {
+		markTried(exeDir, now)
+	}
+	if err := signedPost(*api+"/gm/admin/cookies", secret, map[string]any{"cookies": cookies, "force": *force, "refresh": refresh}, nil); err != nil {
 		log.Fatalf("push cookies: %v", err)
 	}
+	if refresh {
+		log.Printf("refreshed %d cookies before they expire; the connector swaps them in without restarting", len(cookies))
+		return
+	}
 	log.Printf("pushed %d cookies; the connector will refresh or re-pair (watch ntfy for an emoji)", len(cookies))
+}
+
+// dueForRefresh: the connector is healthy and its cookies are older than
+// `after` (or their age is unknown). Google rejects them about 2 h after
+// they're read.
+func dueForRefresh(state string, cookiesAt int64, now time.Time, after time.Duration) bool {
+	if state != "ok" || after <= 0 {
+		return false
+	}
+	return cookiesAt <= 0 || now.Sub(time.Unix(cookiesAt, 0)) >= after
+}
+
+// A refresh the connector rejects leaves cookiesAt old; this keeps a failing
+// one from starting Chrome on every 2-minute check.
+func triedRecently(dir string, now time.Time, within time.Duration) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "last-refresh.txt"))
+	if err != nil {
+		return false
+	}
+	at, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	return err == nil && now.Sub(time.Unix(at, 0)) < within
+}
+
+func markTried(dir string, now time.Time) {
+	_ = os.WriteFile(filepath.Join(dir, "last-refresh.txt"), []byte(strconv.FormatInt(now.Unix(), 10)), 0o644)
 }
 
 func doLogin(chrome, profile string) error {
@@ -168,15 +215,6 @@ func readCookies(chrome, profile string) (map[string]string, error) {
 	return out, nil
 }
 
-func readFirstLine(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	line, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
-	return strings.TrimRight(strings.TrimSpace(line), "/")
-}
-
 func signedPost(url, secret string, payload any, into any) error {
 	body, _ := json.Marshal(payload)
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
@@ -199,4 +237,13 @@ func signedPost(url, secret string, payload any, into any) error {
 		return json.Unmarshal(data, into)
 	}
 	return nil
+}
+
+func readFirstLine(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
+	return strings.TrimRight(strings.TrimSpace(line), "/")
 }

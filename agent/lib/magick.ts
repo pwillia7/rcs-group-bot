@@ -40,21 +40,6 @@ export const FONTS = {
 
 export type Input = { bytes: Uint8Array; mimeType: string };
 
-const UA = "Mozilla/5.0 (compatible; rcs-group-bot-images/1.0)";
-const MAX_INPUT_BYTES = 20 * 1024 * 1024;
-
-/** Download an https picture (a meme template, a link someone gave). */
-export async function fetchPicture(url: string): Promise<Input> {
-  if (!url.startsWith("https://")) throw new Error("only https picture links work");
-  const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  const mimeType = (res.headers.get("content-type") ?? "").split(";")[0].trim();
-  if (!mimeType.startsWith("image/")) throw new Error(`${url} isn't a picture (${mimeType || "no type"})`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.length > MAX_INPUT_BYTES) throw new Error(`${url} is over 20 MB`);
-  return { bytes, mimeType };
-}
-
 export function extFor(mimeType: string): string {
   if (mimeType.includes("png")) return "png";
   if (mimeType.includes("gif")) return "gif";

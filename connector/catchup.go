@@ -63,6 +63,7 @@ func (b *Bridge) catchUp(ctx context.Context) {
 			continue
 		}
 		recent := recentForCatchUp(resp.GetMessages(), cutoff)
+		b.feed.note(time.Now(), messageIDs(recent)...) // or checkFeed takes them for missed
 		b.log.Info().Str("conversation_id", convID).Int("recent", len(recent)).Msg("catching up on messages sent while disconnected")
 		for _, m := range recent {
 			b.processMessage(ctx, &libgm.WrappedMessage{Message: m}, false, 0)

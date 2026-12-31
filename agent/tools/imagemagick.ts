@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { fetchPicture, FONTS, readOutput, run, stage, stageFiles, type Input } from "../lib/magick";
+import { fetchPicture } from "../lib/fetch-picture";
+import { FONTS, readOutput, run, stage, stageFiles, type Input } from "../lib/magick";
 import { postPicture } from "../lib/post-picture";
 import { postedNext } from "../lib/waiting";
 import { notAtNight } from "../lib/overnight-turn";

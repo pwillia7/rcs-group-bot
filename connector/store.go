@@ -44,6 +44,10 @@ type Store interface {
 	AckOutbox(ctx context.Context, item []byte) error
 	RecoverOutbox(ctx context.Context) (int, error)
 	PushOutbox(ctx context.Context, item []byte) error
+	// HoldOutbox sets an item aside while the phone is off (hold.go);
+	// ReleaseOutbox puts everything held back at the front, oldest first.
+	HoldOutbox(ctx context.Context, item []byte) error
+	ReleaseOutbox(ctx context.Context) (int, error)
 	// SetKey writes <prefix>:<suffix> (ttl 0 = no expiry). Used for heartbeat,
 	// state, and RPC replies the agent polls for.
 	SetKey(ctx context.Context, suffix string, value []byte, ttl time.Duration) error
@@ -203,6 +207,21 @@ func (r *redisStore) PushOutbox(ctx context.Context, item []byte) error {
 	return r.rdb.LPush(ctx, r.k("outbox"), item).Err()
 }
 
+func (r *redisStore) HoldOutbox(ctx context.Context, item []byte) error {
+	return r.rdb.LPush(ctx, r.k("outbox-held"), item).Err()
+}
+
+// In one step: moved one by one, the waiting pop took the first item moved
+// (the newest) before the older ones were back.
+var releaseHeldScript = redis.NewScript(`
+local n = 0
+while redis.call("LMOVE", KEYS[1], KEYS[2], "LEFT", "RIGHT") do n = n + 1 end
+return n`)
+
+func (r *redisStore) ReleaseOutbox(ctx context.Context) (int, error) {
+	return releaseHeldScript.Run(ctx, r.rdb, []string{r.k("outbox-held"), r.k("outbox")}).Int()
+}
+
 func (r *redisStore) SetKey(ctx context.Context, suffix string, value []byte, ttl time.Duration) error {
 	return r.rdb.Set(ctx, r.k(suffix), value, ttl).Err()
 }
@@ -260,6 +279,7 @@ type localStore struct {
 	seen    map[string]time.Time
 	outbox  chan []byte
 	pending [][]byte
+	held    [][]byte
 }
 
 func newLocalStore(dir string, seal *sealer) (*localStore, error) {
@@ -358,6 +378,27 @@ func (l *localStore) PushOutbox(_ context.Context, item []byte) error {
 	default:
 		return errors.New("outbox full")
 	}
+}
+
+func (l *localStore) HoldOutbox(_ context.Context, item []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = append(l.held, item)
+	return nil
+}
+
+func (l *localStore) ReleaseOutbox(ctx context.Context) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for len(l.held) > 0 {
+		if err := l.PushOutbox(ctx, l.held[0]); err != nil {
+			return n, err
+		}
+		l.held = l.held[1:]
+		n++
+	}
+	return n, nil
 }
 
 func (l *localStore) SetKey(_ context.Context, suffix string, value []byte, _ time.Duration) error {

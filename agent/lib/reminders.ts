@@ -14,7 +14,28 @@ export type Reminder = {
   by: string;
   dueAt: number; // unix ms
   repeat: Repeat;
+  /**
+   * "task": at the due time the bot gets `text` as a request and does it (a
+   * turn of its own). Absent: `text` is posted as it is.
+   */
+  kind?: "task";
 };
+
+/** Starts a bot turn for a due task (schedules/reminders.ts); throws when it couldn't. */
+export type RunTask = (r: Reminder, prompt: string, idempotencyKey: string) => Promise<unknown>;
+
+/** A task that couldn't be started is tried again every minute for this long, then waits for its next time. */
+const TASK_RETRY_MS = 30 * 60_000;
+
+/** What the bot is told when a task is due. */
+export const taskPrompt = (r: Reminder) =>
+  [
+    `A scheduled task is due now (${r.repeat === "none" ? "one time" : r.repeat}, set up by ${r.by}). Nobody just wrote this: it's the group's standing request.`,
+    "Do it now with your tools and post the result to the chat. Don't post these instructions, don't announce the task, and don't ask questions. Don't set up another reminder or task for it.",
+    "You don't see the group's chat here; read_history shows it when the task needs it.",
+    "If something it needs is missing, say what in one short line instead of making it up.",
+    `The task: ${r.text}`,
+  ].join("\n");
 
 /** Offset (ms) of `tz` from UTC at instant `utcMs`. */
 function tzOffset(utcMs: number, tz: string): number {
@@ -104,20 +125,30 @@ export async function cancelReminder(conversationId: string, id: string): Promis
   return null;
 }
 
-/** Post every due reminder exactly once (ZREM decides the winner), rescheduling repeats. */
-export async function fireDueReminders(): Promise<number> {
+/** Post every due reminder and start every due task exactly once (ZREM decides the winner), rescheduling repeats. */
+export async function fireDueReminders(runTask: RunTask): Promise<number> {
   const due = await redis().zrange<(string | Reminder)[]>(KEY, 0, Date.now(), { byScore: true });
   let fired = 0;
   for (const m of due) {
     const member = typeof m === "string" ? m : JSON.stringify(m);
     if ((await redis().zrem(KEY, member)) !== 1) continue; // another run took it
     const r = typeof m === "string" ? (JSON.parse(m) as Reminder) : m;
-    await pushOutbox({
-      id: `reminder:${r.id}:${r.dueAt}`,
-      conversationId: r.conversationId,
-      text: `⏰ Reminder (from ${r.by}): ${r.text}`,
-    });
-    fired++;
+    const id = `reminder:${r.id}:${r.dueAt}`;
+    if (r.kind === "task") {
+      try {
+        await runTask(r, taskPrompt(r), id);
+        fired++;
+      } catch (error) {
+        console.warn(`[reminders] task ${r.id} didn't start`, error);
+        if (Date.now() - r.dueAt < TASK_RETRY_MS) {
+          await redis().zadd(KEY, { score: r.dueAt, member });
+          continue;
+        }
+      }
+    } else {
+      await pushOutbox({ id, conversationId: r.conversationId, text: `⏰ Reminder (from ${r.by}): ${r.text}` });
+      fired++;
+    }
     const next = nextOccurrence(r);
     if (next) await redis().zadd(KEY, { score: next, member: JSON.stringify({ ...r, dueAt: next }) });
   }

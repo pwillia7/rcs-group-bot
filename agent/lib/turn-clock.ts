@@ -10,6 +10,7 @@
 // is asked for and `e:<call>` = ms when it's done. Read before each model call.
 
 import { localTime, NIGHT_END, NIGHT_START, roundOf } from "./overnight-turn";
+import { claimBig, limitsOn, roundsLeft } from "./big-work";
 import { keys, redis } from "./redis";
 import { HARD, type Spent } from "./turn-budget";
 
@@ -90,16 +91,24 @@ export const wasCut = async (id: string): Promise<boolean> => (await redis().hge
 export async function spent(id: string | undefined, now = Date.now()): Promise<Spent | null> {
   if (!id || process.env.TURN_BUDGET === "off") return null;
   try {
-    const c = readClock(await redis().hgetall<Clock>(keys.turnClock(id)), now);
+    const clock = await redis().hgetall<Clock>(keys.turnClock(id));
+    const c = readClock(clock, now);
     if (!c) return null;
     const night = roundOf(id.replace(/^request:/, "")) !== null;
-    if (c.calls >= HARD) return { calls: c.calls, night };
+    if (clock?.noRounds) return { minutes: 0, noRounds: true };
+    // No "keep going" on offer once theirs are used up.
+    const usedUp = async () => (!night && limitsOn() && clock?.who && !(await roundsLeft(String(clock.who), now)) ? { usedUp: true } : {});
+    if (c.calls >= HARD) return { calls: c.calls, night, ...(await usedUp()) };
     if (night) {
       // Morning ends a round whatever it's doing: people want their answers.
       const { minutes } = localTime(now), over = minutes < NIGHT_START || minutes >= NIGHT_END;
       return over || c.ms >= BUILD_LIMIT_MS ? { minutes: Math.round(c.ms / MIN), night } : null;
     }
-    return c.ms >= c.limit && c.calls >= MIN_CALLS ? { minutes: Math.round(c.ms / MIN) } : null;
+    if (c.ms < LIMIT_MS || c.calls < MIN_CALLS) return null;
+    const minutes = Math.round(c.ms / MIN);
+    if (c.ms >= c.limit) return { minutes, ...(await usedUp()) };
+    // Past a normal round on one page: one of the person's big jobs of the day.
+    return limitsOn() && clock?.who && !(await claimBig(String(clock.who), id.replace(/^request:/, ""), now)) ? { minutes, usedUp: true } : null;
   } catch (error) {
     console.warn("[turn-clock] not read", error);
     return null;

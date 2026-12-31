@@ -34,6 +34,8 @@ export const keys = {
   backendLog: `${prefix}:backend-log`,
   state: `${prefix}:state`,
   heartbeat: `${prefix}:heartbeat`,
+  /** When the connector's Google cookies were last replaced (unix s); the desktop helper refreshes them before ~2 h. */
+  cookiesAt: `${prefix}:cookies-at`,
   recent: (conversationId: string) => `${prefix}:recent:${conversationId}`,
   recentMedia: (conversationId: string) => `${prefix}:recent-media:${conversationId}`,
   media: (key: string) => `${prefix}:${key}`,
@@ -53,6 +55,12 @@ export const keys = {
   asks: (conversationId: string) => `${prefix}:asks:${conversationId}`,
   /** When a request started and its tool calls did (lib/turn-clock.ts): a hash, new each turn. */
   turnClock: (requestId: string) => `${prefix}:turn-clock:${requestId}`,
+  /** "bot keep going" still waiting for its turn, one per person (lib/keep-going.ts): sender -> { messageId, at }. */
+  keepGoing: (conversationId: string) => `${prefix}:keep-going:${conversationId}`,
+  /** Big requests and "keep going" rounds per person per day, and the one background-worker slot (lib/big-work.ts). */
+  bigWork: (day: string, who: string) => `${prefix}:big-work:${day}:${who}`,
+  keepGoingDay: (day: string, who: string) => `${prefix}:keep-going-day:${day}:${who}`,
+  workerSlot: `${prefix}:worker-slot`,
   /** Long jobs for the night (lib/overnight.ts): id -> Job JSON; the round running now; its reply; the day's summary is posted. */
   overnight: (conversationId: string) => `${prefix}:overnight:${conversationId}`,
   overnightRunning: (conversationId: string) => `${prefix}:overnight-running:${conversationId}`,
@@ -106,6 +114,8 @@ export type OutboxItem = {
   replyKey?: string;
   cookies?: Record<string, string>;
   force?: boolean;
+  /** kind "cookies": routine refresh, swapped into the healthy session without a restart. */
+  refresh?: boolean;
 };
 
 export type ConnectorState = { state: string; reason?: string; at: number };

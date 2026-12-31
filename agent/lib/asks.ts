@@ -25,6 +25,8 @@ export type Ask = {
   at: number;
   /** When its turn started (ms); not set while it waits. */
   started?: number;
+  /** A repeated "keep going": the waiting message whose turn does for both. */
+  coveredBy?: string;
   /** The reaction on it now. */
   emoji: string;
   /** The emoji the bot chose for it (tools/react.ts). */
@@ -113,20 +115,40 @@ export async function chooseReaction(
   return chosen;
 }
 
+/**
+ * A repeated "keep going" (keep-going.ts): no turn of its own, so it shows what
+ * the waiting one shows and ends with it. 👀 when that one can't be found.
+ */
+export async function coverAsk(
+  conv: string,
+  ask: { messageId: string; sender: string },
+  by: string | undefined,
+  opts: { r?: Redis; send?: Send; now?: number } = {},
+): Promise<void> {
+  const { r = redis(), send = send0, now = Date.now() } = opts;
+  const main = by ? (await listAsks(conv, r)).find((a) => a.messageId === by) : undefined;
+  const emoji = main?.emoji ?? SEEN;
+  if (main) await save(conv, { ...ask, at: now, emoji, coveredBy: main.messageId }, r);
+  await send(reactionItem(conv, ask.messageId, emoji, "add"));
+}
+
+/** `request` (a message id) and the repeats it covers. */
+const withRepeats = (asks: Ask[], request: string) => asks.filter((a) => a.messageId === request || a.coveredBy === request);
+
 /** The turn that answers `request` starts now: ⏳ becomes 👀. */
 export async function askStarted(conv: string, request: string, opts: { r?: Redis; send?: Send; now?: number } = {}): Promise<void> {
   const { r = redis(), send = send0, now = Date.now() } = opts;
-  const a = (await listAsks(conv, r)).find((x) => x.messageId === request);
-  if (!a) return;
-  if (a.emoji === WAITING) await send(reactionItem(conv, a.messageId, SEEN, "switch"));
-  await save(conv, { ...a, emoji: a.emoji === WAITING ? SEEN : a.emoji, started: now }, r);
+  for (const a of withRepeats(await listAsks(conv, r), request)) {
+    if (a.emoji === WAITING) await send(reactionItem(conv, a.messageId, SEEN, "switch"));
+    await save(conv, { ...a, emoji: a.emoji === WAITING ? SEEN : a.emoji, started: now }, r);
+  }
 }
 
 /**
  * The turn that answered `request` is over: its message ends on `emoji`, or on
  * the bot's own reaction when that was the whole answer (`onlyReacted`). By
  * message id: counting a person's messages could mark one that still waits.
- * Returns how many messages that was (one or none). Ones too old to matter are forgotten.
+ * Returns how many messages that was (repeats included). Ones too old to matter are forgotten.
  */
 export async function settleAsk(
   conv: string,
@@ -136,7 +158,7 @@ export async function settleAsk(
 ): Promise<number> {
   const { r = redis(), send = send0, now = Date.now(), onlyReacted = false } = opts;
   const asks = await listAsks(conv, r);
-  const mine = request ? asks.filter((a) => a.messageId === request) : [];
+  const mine = request ? withRepeats(asks, request) : [];
   for (const a of mine) {
     const last = (emoji === DONE && onlyReacted && a.chosen) || emoji;
     if (last !== a.emoji) await send(reactionItem(conv, a.messageId, last, "switch"));

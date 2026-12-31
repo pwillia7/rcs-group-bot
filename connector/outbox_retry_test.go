@@ -57,6 +57,13 @@ func TestRequeueFailedSend(t *testing.T) {
 	}
 }
 
+func TestBadMediaURLIsPermanent(t *testing.T) {
+	_, _, _, err := fetchMedia(context.Background(), "http://example.com/a.gif")
+	if !errors.Is(err, errPermanent) {
+		t.Fatalf("non-https URL error = %v, want errPermanent", err)
+	}
+}
+
 // A restart cancels the outbox loop's context; the item it had popped must
 // still go back on the list (2026-12-13: a picture was lost this way).
 func TestRequeueAfterStop(t *testing.T) {

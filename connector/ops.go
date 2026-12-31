@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -143,8 +144,53 @@ func (b *Bridge) notify(ctx context.Context, dedupKey string, every time.Duratio
 
 // ---- cookie refresh / re-pair ------------------------------------------------
 
+// cookiesAtKey holds when the connector's cookies were last replaced (unix
+// seconds). Google rejects a session's cookies about 2 h after the helper
+// reads them,
+// so the helper reads this through the agent's state route and sends fresh
+// ones (Refresh) well before then.
+const cookiesAtKey = "cookies-at"
+
+func (b *Bridge) markCookies(ctx context.Context) {
+	if err := b.store.SetKey(ctx, cookiesAtKey, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0); err != nil {
+		b.log.Warn().Err(err).Msg("save cookies-at")
+	}
+}
+
+// swapCookies puts fresh cookies into the running session. libgm reads
+// AuthData.Cookies on every request, so the next call (and the next
+// long-poll) uses them; the open long-poll carries on. They're checked first
+// on a throwaway client, so a bad set never touches the live session (whose
+// FetchConfig would also rewrite its session ID).
+func (b *Bridge) swapCookies(ctx context.Context, raw map[string]string) error {
+	cookies, err := requireCookies(raw)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errPermanent, err)
+	}
+	if b.cli == nil || b.cli.AuthData == nil || b.cli.AuthData.Mobile == nil {
+		return fmt.Errorf("%w: no live session to refresh", errPermanent)
+	}
+	check := libgm.NewAuthData()
+	check.SetCookies(maps.Clone(cookies))
+	probe := newClient(check, b.log)
+	if err := probe.FetchConfig(ctx); err != nil {
+		return fmt.Errorf("%w: fresh cookies rejected, keeping the current ones: %v", errPermanent, err)
+	}
+	if email := probe.Config.GetDeviceInfo().GetEmail(); email != b.cli.AuthData.Mobile.GetSourceID() {
+		return fmt.Errorf("%w: cookies belong to a different Google account than the paired phone", errPermanent)
+	}
+	b.cli.AuthData.SetCookies(cookies)
+	b.saveSession(ctx)
+	b.markCookies(ctx)
+	b.log.Info().Int("cookies", len(cookies)).Msg("cookies refreshed in place")
+	return nil
+}
+
 func (b *Bridge) applyCookies(ctx context.Context, item OutboxItem) error {
 	state, _ := b.state.Load().(string)
+	if state == "ok" && item.Refresh {
+		return b.swapCookies(ctx, item.Cookies)
+	}
 	if state == "ok" && !item.Force {
 		b.log.Info().Msg("cookies received while healthy; ignoring (use force to apply)")
 		return nil
@@ -166,6 +212,7 @@ func (b *Bridge) applyCookies(ctx context.Context, item OutboxItem) error {
 			return fmt.Errorf("cookies belong to a different Google account than the paired phone")
 		} else {
 			b.saveSession(ctx)
+			b.markCookies(ctx)
 			b.setState(ctx, "verifying", "cookies refreshed; reconnecting")
 			b.log.Info().Msg("cookies refreshed; reconnecting with the existing pairing")
 			b.requestRestart("cookies refreshed")
@@ -204,6 +251,7 @@ func (b *Bridge) applyCookies(ctx context.Context, item OutboxItem) error {
 	if err := b.store.SaveSession(ctx, data); err != nil {
 		return err
 	}
+	b.markCookies(ctx)
 	b.setState(ctx, "verifying", "re-paired; reconnecting")
 	b.notify(ctx, "", 0, 3, "bot re-paired", "Pairing confirmed. The bot is reconnecting.")
 	b.requestRestart("re-paired")
@@ -264,17 +312,7 @@ func (b *Bridge) fetchHistory(ctx context.Context, conv *gmproto.Conversation, i
 		maxScan = historyMaxScan
 	}
 
-	names := map[string]string{}
-	for _, p := range conv.GetParticipants() {
-		name := p.GetFullName()
-		if name == "" {
-			name = p.GetFormattedNumber()
-		}
-		if p.GetIsMe() {
-			name += " (owner)"
-		}
-		names[p.GetID().GetParticipantID()] = name
-	}
+	names := participantNames(conv)
 
 	var cursor *gmproto.Cursor
 	if id, ts, ok := strings.Cut(item.Cursor, "|"); ok {

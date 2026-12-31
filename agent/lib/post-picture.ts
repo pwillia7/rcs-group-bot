@@ -1,6 +1,6 @@
 // Posts a picture the bot made (make_meme, imagemagick) to the chat: stores it
 // in the project's Blob store and gives the connector a link to it. A private
-// store gets a presigned link that works for an hour; a public store a plain
+// store gets a presigned link that works for 7 hours (a message can wait up to 6 for a phone that's off); a public store a plain
 // one. Files older than a day are deleted by schedules/media-cleanup.ts.
 
 import { randomUUID } from "node:crypto";
@@ -15,7 +15,7 @@ async function store(bytes: Uint8Array, mimeType: string, ext: string): Promise<
   const pathname = `${PREFIX}${randomUUID()}.${ext}`;
   try {
     const blob = await put(pathname, Buffer.from(bytes), { access: "private", contentType: mimeType });
-    const validUntil = Date.now() + 3600_000;
+    const validUntil = Date.now() + 7 * 3600_000;
     const token = await issueSignedToken({ pathname: blob.pathname, operations: ["get"], validUntil });
     const { presignedUrl } = await presignUrl(token, { operation: "get", pathname: blob.pathname, access: "private", validUntil });
     return presignedUrl;

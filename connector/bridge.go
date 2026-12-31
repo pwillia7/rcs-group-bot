@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -20,7 +19,6 @@ import (
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
-	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
 )
 
 // ---- wire types (connector <-> agent) -------------------------------------
@@ -43,63 +41,11 @@ type InboundEvent struct {
 	Attachments      []string   `json:"attachments,omitempty"` // mime types of all media in the message
 	Media            []MediaRef `json:"media,omitempty"`       // images stashed in Redis for the agent (and posted videos' frame sheets)
 	ReplyToMessageID string     `json:"replyToMessageId,omitempty"`
+	ReplyTo          *ReplyRef  `json:"replyTo,omitempty"` // that message, looked up (replies.go)
 	Participants     []string   `json:"participants,omitempty"`
 	Timestamp        int64      `json:"timestamp,omitempty"` // unix ms
 	Alert            string     `json:"alert,omitempty"`
 	Reaction         string     `json:"reaction,omitempty"` // type "reaction": the emoji; Text is the bot message it's on
-}
-
-type OutboxItem struct {
-	ID               string `json:"id"`
-	Kind             string `json:"kind"` // "text" (default) | "typing" | "history" | "cookies" | "reaction"
-	ConversationID   string `json:"conversationId"`
-	Text             string `json:"text,omitempty"`
-	ReplyToMessageID string `json:"replyToMessageId,omitempty"`
-	MediaURL         string `json:"mediaUrl,omitempty"` // public https image/GIF/video to send as an attachment (Text becomes its caption)
-
-	// reaction: the bot's reaction on MessageID ("add", "switch" = replace ours, "remove")
-	MessageID string `json:"messageId,omitempty"`
-	Emoji     string `json:"emoji,omitempty"`
-	Action    string `json:"action,omitempty"`
-
-	// history
-	Count    int    `json:"count,omitempty"`
-	Search   string `json:"search,omitempty"`
-	Cursor   string `json:"cursor,omitempty"`
-	ReplyKey string `json:"replyKey,omitempty"` // "rpc:<uuid>"; result is written to <prefix>:<replyKey>
-
-	// cookies (from the desktop gm-cookies helper, via the agent's admin route)
-	Cookies map[string]string `json:"cookies,omitempty"`
-	Force   bool              `json:"force,omitempty"`
-
-	// retry bookkeeping, set by the connector when a send fails
-	Tries     int   `json:"tries,omitempty"`
-	FirstFail int64 `json:"firstFail,omitempty"` // unix ms
-	TextSent  bool  `json:"textSent,omitempty"`  // the text part went out; only the attachment is left
-}
-
-// A failed send goes back on the outbox while the session recovers (cookie
-// rotation: 401s until the desktop helper sends fresh ones, usually 1-2 min).
-// Media links are presigned for an hour, so give up well before that.
-const (
-	outboxRetryMaxAge   = 40 * time.Minute
-	outboxRetryMaxTries = 30
-	// A reaction outlives a session hiccup (12-18: a cookie rotation lost a 👀),
-	// but a late one is worse than none.
-	reactionRetryMaxAge = 90 * time.Second
-)
-
-// errPermanent marks send failures that a retry won't fix.
-var errPermanent = errors.New("permanent")
-
-// retryable reports whether a failed item should go back on the outbox.
-func retryable(item OutboxItem, err error) bool {
-	switch item.Kind {
-	case "", "text", "reaction":
-	default:
-		return false // typing is stale by then; history/cookies have their own callers
-	}
-	return !errors.Is(err, errPermanent)
 }
 
 // ---- bridge ---------------------------------------------------------------
@@ -120,14 +66,34 @@ type Bridge struct {
 	lastEvent  atomic.Int64
 	state      atomic.Value // string: ok | need-cookies | pairing
 	phoneDown  atomic.Int64 // unix seconds when the phone stopped responding; 0 = fine
-	authTrip   atomic.Bool  // a 401 already put us in need-cookies this process
-	draining   atomic.Bool  // retryPending is running
-	alerted    sync.Map     // alert dedupKey -> time.Time it may next be sent
-	restart    chan string
+	anyHeld    atomic.Bool  // outbox items may be waiting for the phone (hold.go)
+
+	started      time.Time
+	feed         feedWatch   // notices a phone that stopped pushing messages (feedcheck.go)
+	checkingFeed atomic.Bool // checkFeed is running
+
+	// Stand-ins for the Google calls in tests; nil = the real ones.
+	latestFn    func(ctx context.Context, convID string) ([]*gmproto.Message, error)
+	reconnectFn func(context.Context) error
+	sendFn      func(context.Context, *gmproto.SendMessageRequest) (*gmproto.SendMessageResponse, error)
+	mediaFn     func(ctx context.Context, url string) (*gmproto.MessageInfo, error)
+	authTrip    atomic.Bool // a 401 already put us in need-cookies this process
+	draining    atomic.Bool // retryPending is running
+	alerted     sync.Map    // alert dedupKey -> time.Time it may next be sent
+	restart     chan string
 }
 
+// webhookTimeout bounds one POST to the agent's /gm/events. It must outlast
+// the channel's longest request: for "bot what's this" it watches up to 8 s
+// for a photo to start uploading, then waits up to 62 s while the connector
+// fetches it (agent/lib/photo-wait.ts), plus a few seconds of setup. At the
+// old 60 s the connector timed out and retried while the first request was
+// still running; the agent now answers such a retry with 503 (in progress),
+// but the retry is wasted work. Alerts (ops.go) set their own 8 s deadline.
+const webhookTimeout = 120 * time.Second
+
 func NewBridge(cfg Config, store Store, log zerolog.Logger) *Bridge {
-	b := &Bridge{cfg: cfg, store: store, log: log, http: &http.Client{Timeout: 60 * time.Second}, restart: make(chan string, 1)}
+	b := &Bridge{cfg: cfg, store: store, log: log, http: &http.Client{Timeout: webhookTimeout}, restart: make(chan string, 1), started: time.Now()}
 	b.state.Store("starting")
 	return b
 }
@@ -157,10 +123,16 @@ func (b *Bridge) handleEvent(ctx context.Context, raw any) {
 		b.log.Info().Int("conversations", len(evt.Conversations)).Msg("client ready")
 		go b.refreshConversations(ctx)
 	case *gmproto.Conversation:
+		b.phoneUp(ctx)
 		b.convs.Store(evt.GetConversationID(), evt)
 	case *libgm.WrappedMessage:
+		b.phoneUp(ctx)
+		if !evt.IsOld { // a replayed one is dropped; the catch-up has to bring it
+			b.feed.pushed(time.Now(), evt.GetMessageID())
+		}
 		go b.handleMessage(ctx, evt)
 	case *gmproto.Settings:
+		b.phoneUp(ctx) // what nudgePhone's request brings back
 		sims := evt.GetSIMCards()
 		b.sims.Store(&sims)
 		for _, s := range sims {
@@ -183,10 +155,10 @@ func (b *Bridge) handleEvent(ctx context.Context, raw any) {
 		}
 	case *events.PhoneNotResponding:
 		b.log.Warn().Msg("phone not responding")
-		b.phoneDown.CompareAndSwap(0, time.Now().Unix())
+		b.markPhoneDown()
 	case *events.PhoneRespondingAgain:
 		b.log.Info().Msg("phone responding again")
-		b.phoneDown.Store(0)
+		b.phoneUp(ctx)
 	case *events.ListenTemporaryError:
 		b.log.Warn().Err(evt.Error).Msg("long-poll temporary error")
 	case *events.ListenRecovered:
@@ -272,10 +244,17 @@ func isDelivered(s gmproto.MessageStatusType) (ok bool, outgoing bool) {
 
 // waitForMedia parks a photo message whose full-size image isn't available yet.
 // The phone sends an update for the same message ID once it is; if none comes
-// within mediaWaitMax, the latest version is forwarded anyway.
-func (b *Bridge) waitForMedia(ctx context.Context, m *libgm.WrappedMessage, thumbOnly []string) {
+// within mediaWaitMax (mediaWaitMaxOutgoing for the owner's own photos, still
+// uploading from the phone), the latest version is forwarded anyway.
+func (b *Bridge) waitForMedia(ctx context.Context, m *libgm.WrappedMessage, thumbOnly []string, outgoing bool) {
 	id := m.GetMessageID()
 	_, waiting := b.mediaWaits.Swap(id, m)
+	wait := mediaWaitMax
+	if outgoing {
+		// The phone usually sends it when the upload finishes; chaseMedia asks
+		// for it if not.
+		thumbOnly, wait = nil, mediaWaitMaxOutgoing
+	}
 	for _, part := range thumbOnly {
 		if first, _ := b.store.FirstSeen(ctx, "fullsize-req", id+":"+part, time.Hour); first {
 			if _, err := b.cli.GetFullSizeImage(ctx, id, part); err != nil {
@@ -287,12 +266,29 @@ func (b *Bridge) waitForMedia(ctx context.Context, m *libgm.WrappedMessage, thum
 		return
 	}
 	b.log.Info().Str("message_id", id).Int("thumbnail_only", len(thumbOnly)).Msg("waiting for full-size media")
-	time.AfterFunc(mediaWaitMax, func() {
+	go b.chaseMedia(ctx, m.GetConversationID(), id)
+	time.AfterFunc(wait, func() {
 		if latest, ok := b.mediaWaits.LoadAndDelete(id); ok {
 			b.log.Warn().Str("message_id", id).Msg("full-size media never arrived; forwarding what we have")
 			b.processMessage(ctx, latest.(*libgm.WrappedMessage), true, 0)
 		}
 	})
+}
+
+// upgradeThumbnails: a photo was forwarded before its full-size image arrived
+// (waitForMedia gave up); now it has, so store it under the same media keys
+// the agent already has. Pictures are read from those keys, so later edits get
+// the full size.
+func (b *Bridge) upgradeThumbnails(ctx context.Context, m *libgm.WrappedMessage) {
+	id := m.GetMessageID()
+	if pending, _ := b.store.Has(ctx, "thumb-sent", id); !pending {
+		return
+	}
+	if first, _ := b.store.FirstSeen(ctx, "thumb-upgraded", id, thumbUpgradeTTL); !first {
+		return
+	}
+	refs := b.stashImages(ctx, id, m.GetMessageInfo())
+	b.log.Info().Str("message_id", id).Int("images", len(refs)).Msg("full-size media arrived late; replaced the thumbnail")
 }
 
 func (b *Bridge) handleMessage(ctx context.Context, m *libgm.WrappedMessage) {
@@ -340,6 +336,9 @@ func (b *Bridge) processMessage(ctx context.Context, m *libgm.WrappedMessage, fo
 	hasImage, mediaComplete, thumbOnly := imageState(m.GetMessageInfo())
 	if hasImage {
 		if seen, _ := b.store.Has(ctx, "seen", m.GetMessageID()); seen {
+			if mediaComplete {
+				b.upgradeThumbnails(ctx, m)
+			}
 			return
 		}
 		b.setPhotoPending(ctx, convID, true)
@@ -376,7 +375,7 @@ func (b *Bridge) processMessage(ctx context.Context, m *libgm.WrappedMessage, fo
 	// give up waiting), instead of forwarding a thumbnail or nothing and then
 	// dropping the later update as a duplicate.
 	if hasImage && !mediaComplete && !force {
-		b.waitForMedia(ctx, m, thumbOnly)
+		b.waitForMedia(ctx, m, thumbOnly, outgoing)
 		return
 	}
 	if first, err := b.store.FirstSeen(ctx, "seen", m.GetMessageID(), 14*24*time.Hour); err != nil || !first {
@@ -418,6 +417,10 @@ func (b *Bridge) processMessage(ctx context.Context, m *libgm.WrappedMessage, fo
 		media = b.stashImages(ctx, m.GetMessageID(), m.GetMessageInfo())
 		media = append(media, b.stashVideos(ctx, m.GetMessageID(), m.GetMessageInfo())...)
 		defer b.setPhotoPending(ctx, convID, false) // after the webhook has the photo
+		if hasImage && !mediaComplete {
+			// Forwarded a thumbnail (or nothing): swap in the full size if it comes.
+			_, _ = b.store.FirstSeen(ctx, "thumb-sent", m.GetMessageID(), thumbUpgradeTTL)
+		}
 	}
 	evt := InboundEvent{
 		Type:             "message",
@@ -430,6 +433,7 @@ func (b *Bridge) processMessage(ctx context.Context, m *libgm.WrappedMessage, fo
 		Attachments:      attachments,
 		Media:            media,
 		ReplyToMessageID: m.GetReplyMessage().GetMessageID(),
+		ReplyTo:          b.lookUpReply(ctx, conv, m.GetReplyMessage().GetMessageID()),
 		Participants:     participants,
 		Timestamp:        m.GetTimestamp() / 1000,
 	}
@@ -476,214 +480,4 @@ func (b *Bridge) postWebhook(ctx context.Context, evt InboundEvent) error {
 		}
 	}
 	return lastErr
-}
-
-// ---- outbound ---------------------------------------------------------------
-
-func (b *Bridge) runOutbox(ctx context.Context) {
-	// Two backoffs: a successful pop must not reset the send backoff, or a
-	// requeued item is retried every 2 s and burns all outboxRetryMaxTries in
-	// a minute, less than a cookie refresh takes (2026-12-11: a reply was
-	// dropped 2 min before the session came back).
-	var popBackoff, sendBackoff time.Duration
-	// Items a stopped loop or a killed process left mid-send go first. Checked
-	// again whenever the loop is idle: a cancelled blocking pop can stay open on
-	// the Redis side for up to outboxWait and take an item pushed after this
-	// loop started (2026-12-15: the old instance took a resend 4 s after it
-	// shut down). Nothing of this loop is in flight while it is idle, and the
-	// outbox-done marks stop a recovered item that did go out from repeating.
-	recoverOrphans := func() {
-		if n, err := b.store.RecoverOutbox(ctx); err != nil {
-			b.log.Warn().Err(err).Msg("recover outbox")
-		} else if n > 0 {
-			b.log.Warn().Int("items", n).Msg("recovered outbox items left mid-send")
-		}
-	}
-	recoverOrphans()
-	// The ack must reach Redis even when the loop is stopping.
-	ack := func(raw []byte) {
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if err := b.store.AckOutbox(actx, raw); err != nil {
-			b.log.Warn().Err(err).Msg("outbox ack")
-		}
-	}
-	for ctx.Err() == nil {
-		raw, err := b.store.PopOutbox(ctx, outboxWait)
-		if err != nil {
-			if ctx.Err() == nil {
-				popBackoff = nextBackoff(popBackoff)
-				b.log.Warn().Err(err).Dur("retry_in", popBackoff).Msg("outbox pop")
-				select {
-				case <-ctx.Done():
-				case <-time.After(popBackoff):
-				}
-			}
-			continue
-		}
-		popBackoff = 0
-		if raw == nil {
-			recoverOrphans() // one LMOVE a minute while idle
-			continue
-		}
-		var item OutboxItem
-		if err := json.Unmarshal(raw, &item); err != nil {
-			b.log.Warn().Err(err).Msg("bad outbox item")
-			ack(raw)
-			continue
-		}
-		err = b.deliver(ctx, &item)
-		if err != nil {
-			b.log.Err(err).Str("id", item.ID).Str("conversation_id", item.ConversationID).Int("tries", item.Tries+1).Msg("send failed")
-			requeued := b.requeue(ctx, item, err)
-			ack(raw) // after the requeue, so the item is always on one list or the other
-			if requeued {
-				// Everything else fails too while the session is down: pause the loop
-				// instead of spinning on the same item.
-				sendBackoff = nextBackoff(sendBackoff)
-				select {
-				case <-ctx.Done():
-				case <-time.After(sendBackoff):
-				}
-			}
-		} else {
-			ack(raw)
-			sendBackoff = 0
-		}
-	}
-}
-
-// requeue puts a failed item back at the end of the outbox (in Redis, so it
-// survives the restart a cookie refresh triggers). Returns false if dropped.
-func (b *Bridge) requeue(ctx context.Context, item OutboxItem, err error) bool {
-	if !retryable(item, err) {
-		return false
-	}
-	// Still requeue when the loop is stopping: the item is already off the list.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	now := time.Now().UnixMilli()
-	if item.FirstFail == 0 {
-		item.FirstFail = now
-	}
-	item.Tries++
-	age := time.Duration(now-item.FirstFail) * time.Millisecond
-	maxAge := outboxRetryMaxAge
-	if item.Kind == "reaction" {
-		maxAge = reactionRetryMaxAge
-	}
-	if item.Tries >= outboxRetryMaxTries || age > maxAge {
-		b.log.Error().Str("id", item.ID).Int("tries", item.Tries).Dur("age", age).Msg("giving up on outbox item")
-		return false
-	}
-	if item.ID != "" {
-		_ = b.store.Forget(ctx, "outbox-done", item.ID) // or the retry is skipped as a duplicate
-	}
-	raw, mErr := json.Marshal(item)
-	if mErr == nil {
-		mErr = b.store.PushOutbox(ctx, raw)
-	}
-	if mErr != nil {
-		b.log.Err(mErr).Str("id", item.ID).Msg("requeue outbox item")
-		return false
-	}
-	b.log.Warn().Str("id", item.ID).Int("tries", item.Tries).Msg("outbox item queued for retry")
-	return true
-}
-
-// deliver sends one outbox item. It may clear item.Text once the text part is
-// sent, so a retry of a failed attachment doesn't repeat it.
-func (b *Bridge) deliver(ctx context.Context, item *OutboxItem) error {
-	if item.Kind == "cookies" {
-		return b.applyCookies(ctx, *item)
-	}
-	if b.cli == nil || b.loggedOut.Load() {
-		return errors.New("not connected (waiting for fresh cookies)")
-	}
-	if !b.allowed(item.ConversationID) {
-		return fmt.Errorf("%w: refusing to send to non-allowlisted conversation", errPermanent)
-	}
-	if item.ID != "" {
-		if first, _ := b.store.FirstSeen(ctx, "outbox-done", item.ID, 24*time.Hour); !first {
-			return nil // duplicate delivery of the same outbox item
-		}
-	}
-	conv, err := b.conversation(ctx, item.ConversationID)
-	if err != nil {
-		return err
-	}
-	if !b.lineAllows(conv) {
-		return fmt.Errorf("%w: conversation is not on the configured line", errPermanent)
-	}
-	if item.Kind == "history" {
-		return b.handleHistory(ctx, conv, *item)
-	}
-	simPayload := conv.GetSimCard().GetSIMData().GetSIMPayload()
-	if item.Kind == "typing" {
-		return b.cli.SetTyping(ctx, item.ConversationID, simPayload)
-	}
-	if item.Kind == "reaction" {
-		return b.react(ctx, simPayload, *item)
-	}
-	text := strings.TrimSpace(item.Text)
-	var media *gmproto.MessageInfo
-	if item.MediaURL != "" {
-		// Download/upload first so a bad URL doesn't leave a lone marker in the chat.
-		if media, err = b.mediaInfo(ctx, item.MediaURL); err != nil {
-			return err
-		}
-		if text == "" && !item.TextSent {
-			// A bare attachment would look like the owner sent it; mark it first.
-			text = b.cfg.BotMarker
-		}
-	}
-	if text != "" {
-		if _, marked := b.cfg.botMarker(text); b.cfg.BotPrefix != "" && !marked {
-			text = b.cfg.BotPrefix + text
-		}
-		if err := b.send(ctx, conv, simPayload, item.ConversationID, item.ReplyToMessageID, &gmproto.MessageInfo{
-			Data: &gmproto.MessageInfo_MessageContent{MessageContent: &gmproto.MessageContent{Content: text}},
-		}); err != nil {
-			return err
-		}
-		item.Text, item.TextSent = "", true
-	}
-	if media != nil {
-		// The attachment goes in its own message, like Messages for Web / mautrix
-		// send it. Sharing a payload with text, the phone dropped the GIF.
-		if err := b.send(ctx, conv, simPayload, item.ConversationID, "", media); err != nil {
-			return fmt.Errorf("send media: %w", err)
-		}
-	}
-	return nil
-}
-
-// send posts one message (one MessageInfo) and records its tmp ID for echo suppression.
-func (b *Bridge) send(ctx context.Context, conv *gmproto.Conversation, simPayload *gmproto.SIMPayload, convID, replyTo string, info *gmproto.MessageInfo) error {
-	tmpID := util.GenerateTmpID()
-	_, _ = b.store.FirstSeen(ctx, "sent", tmpID, 24*time.Hour)
-	req := &gmproto.SendMessageRequest{
-		ConversationID: convID,
-		MessagePayload: &gmproto.MessagePayload{
-			TmpID:          tmpID,
-			ConversationID: convID,
-			ParticipantID:  conv.GetDefaultOutgoingID(),
-			TmpID2:         tmpID,
-			MessageInfo:    []*gmproto.MessageInfo{info},
-		},
-		SIMPayload: simPayload,
-		TmpID:      tmpID,
-	}
-	if replyTo != "" {
-		req.Reply = &gmproto.ReplyPayload{MessageID: replyTo}
-	}
-	resp, err := b.cli.SendMessage(ctx, req)
-	if err != nil {
-		return err
-	}
-	if resp.GetStatus() != gmproto.SendMessageResponse_SUCCESS {
-		return fmt.Errorf("send status %s", resp.GetStatus())
-	}
-	b.log.Info().Str("conversation_id", convID).Str("tmp_id", tmpID).Bool("media", info.GetMediaContent() != nil).Msg("sent")
-	return nil
 }

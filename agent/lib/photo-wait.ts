@@ -57,8 +57,8 @@ export function classifyPhotoRef(text: string): PhotoRef {
 export const PHOTO_GRACE_MS = 1_500;
 /** "What's this" with no picture just before: how long to watch for an upload to start. */
 export const PHOTO_EXPECT_MS = 8_000;
-/** Max wait while the connector fetches a photo (it gives up at 20 s: connector/media.go mediaWaitMax). */
-export const PHOTO_WAIT_MS = 22_000;
+/** Max wait while the connector fetches a photo (it gives up at 20 s, 60 s for the owner's own uploads: connector/media.go). */
+export const PHOTO_WAIT_MS = 62_000;
 /** A picture this recent before the message is probably the one "this" means: no extra wait. */
 export const RECENT_PICTURE_MS = 2 * 60_000;
 

@@ -28,6 +28,10 @@ type MediaRef struct {
 	Height   int    `json:"height"`
 	// A sheet of frames from a posted video (video.go), not a photo.
 	VideoFrames bool `json:"videoFrames,omitempty"`
+	// Only a preview arrived (the full size never did): the picture's real size.
+	// A late full-size image replaces the preview under the same Key.
+	FullWidth  int `json:"fullWidth,omitempty"`
+	FullHeight int `json:"fullHeight,omitempty"`
 }
 
 const (
@@ -37,11 +41,18 @@ const (
 )
 
 const (
-	// How long to hold a photo message waiting for its full-size upload before
+	// How long to hold a photo message waiting for its full-size image before
 	// forwarding whatever we have (thumbnail, or nothing).
 	mediaWaitMax = 20 * time.Second
+	// The phone owner's own photos upload from the phone, which can take longer
+	// than that for a 12 MP photo (a 2.8 MB one missed 20 s, and the bot got a
+	// 450x600 thumbnail). The agent waits a little longer than this.
+	mediaWaitMaxOutgoing = 60 * time.Second
 	// Agent-visible marker: "a photo is on its way in this conversation".
-	photoPendingTTL = 45 * time.Second
+	photoPendingTTL = 75 * time.Second
+	// After a thumbnail was forwarded, a full-size image arriving within this
+	// long replaces it under the same media key (anything that reads it later gets that).
+	thumbUpgradeTTL = time.Hour
 )
 
 // imageState reports whether every image (or video) part is ready for a full-size download.
@@ -117,7 +128,11 @@ func (b *Bridge) stashImages(ctx context.Context, messageID string, infos []*gmp
 			b.log.Warn().Err(err).Msg("media stash failed")
 			continue
 		}
-		refs = append(refs, MediaRef{Key: key, MimeType: "image/jpeg", Width: w, Height: h})
+		ref := MediaRef{Key: key, MimeType: "image/jpeg", Width: w, Height: h}
+		if media.GetMediaID() == "" {
+			ref.FullWidth, ref.FullHeight = int(media.GetDimensions().GetWidth()), int(media.GetDimensions().GetHeight())
+		}
+		refs = append(refs, ref)
 	}
 	return refs
 }

@@ -3,9 +3,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { defineChannel, POST } from "eve/channels";
 import { calls } from "eve/events";
 
-import { DONE, dropAsks, LOST, noteAsk, PAUSED, settleAsk } from "../lib/asks";
+import { coverAsk, DONE, dropAsks, LOST, noteAsk, PAUSED, settleAsk } from "../lib/asks";
+import { claimRound, limitsOn } from "../lib/big-work";
 import { logEntry } from "../lib/chatlog";
 import { claimInbound, finishInbound, releaseInbound, restoreBacklog, takeBacklog } from "../lib/inbound";
+import { claimKeepGoing, isKeepGoing, releaseKeepGoing, waitingKeepGoing, wantsRound } from "../lib/keep-going";
 import { classifyPhotoRef, RECENT_PICTURE_MS, waitForPhoto } from "../lib/photo-wait";
 import { getModelMode, isBotText, isNoReplyText, modelLabel, stripBotMarker, pickBackend, qwenHealthy, qwenSlow, replyEmoji, setModelMode, type ModelMode } from "../lib/models";
 import { keepReport, roundRunning, settleRound } from "../lib/overnight";
@@ -13,6 +15,7 @@ import { besideAddress, conversationFrom } from "../lib/conversation";
 import { roundOf } from "../lib/overnight-turn";
 import { clockId, wasCut } from "../lib/turn-clock";
 import { keys, pushCapped, pushOutbox, redis, type ConnectorState } from "../lib/redis";
+import { repliedNote, replyMedia, replyText, type ReplyRef } from "../lib/replies";
 import { toRcsText } from "../lib/rcs-format";
 import { applyIntent, findPoll, parseIntent } from "../lib/polls";
 import { TRIGGER } from "../lib/trigger";
@@ -33,6 +36,8 @@ type InboundEvent = {
   /** Stashed images; `videoFrames` marks a posted video's frame sheet (connector/video.go). */
   media?: { key: string; mimeType: string; width: number; height: number; videoFrames?: boolean }[];
   replyToMessageId?: string;
+  /** The message it replies to, looked up on the phone (connector/replies.go). */
+  replyTo?: ReplyRef;
   participants?: string[];
   timestamp?: number;
   alert?: string;
@@ -84,7 +89,7 @@ function formatLine(evt: InboundEvent): string {
     (photos ? ` [sent ${photos === 1 ? "a photo" : `${photos} photos`}, attached]` : "") +
     (sheets ? ` [sent ${sheets === 1 ? "a video" : `${sheets} videos`}: attached as a picture of 4 frames, start to end]` : "") +
     (unattached.length ? ` [sent ${unattached.join(", ")}]` : "");
-  return `[${time}] ${who}: ${evt.text ?? ""}${attachments}`;
+  return `[${time}] ${who}${replyText(evt.replyTo, TZ)}: ${evt.text ?? ""}${attachments}`;
 }
 
 /** `[time] Sam reacted 👎 to your message: "…"` */
@@ -373,6 +378,23 @@ export default defineChannel<State>({
           return new Response(null, { status: 202 });
         }
 
+        const sender = senderAuth(evt).principalId;
+        const keepGoing = !evt.media?.length && isKeepGoing(commandText);
+        if (keepGoing && !(await claimKeepGoing(conv, sender, evt.messageId))) {
+          console.log("[gmessages] a repeated keep-going: the one waiting covers it");
+          await coverAsk(conv, { messageId: evt.messageId, sender }, await waitingKeepGoing(conv, sender));
+          return new Response(null, { status: 202 });
+        }
+        // A few rounds a day each; past that the turn only offers overnight (lib/turn-clock.ts).
+        const noRounds =
+          limitsOn() &&
+          !evt.media?.length &&
+          wantsRound(commandText) &&
+          !(await claimRound(sender, evt.messageId).catch((err) => {
+            console.warn("[gmessages] keep-going not counted", err);
+            return true;
+          }));
+
         const received = Date.now();
         await pushOutbox({ id: `typing:${evt.messageId}`, kind: "typing", conversationId: conv });
         const at = evt.timestamp ?? Date.now();
@@ -395,9 +417,10 @@ export default defineChannel<State>({
         let waited = { waitedMs: 0, sawPending: false };
         if (!evt.media?.length) {
           // A photo posted just before is probably the one "this" means: no need to watch for an upload.
+          // "What's this" as a reply is about that message.
           const recent =
             ref === "explicit" &&
-            (await redis()
+            (Boolean(evt.replyTo) || await redis()
               .lrange<string | { at?: number }>(keys.recentMedia(conv), -1, -1)
               .then(([m]) => {
                 const last = typeof m === "string" ? (JSON.parse(m) as { at?: number }) : m;
@@ -418,8 +441,12 @@ export default defineChannel<State>({
         const sentAfter = lines.slice(before);
 
         // Images: the ones posted since the bot last spoke, plus any on this message.
-        const refs = [...media, ...(evt.media ?? [])].slice(-MAX_IMAGES);
-        const blobs = refs.length ? await redis().mget<(string | null)[]>(...refs.map((m) => keys.media(m.key))) : [];
+        // First, those of the message it replies to: that is what "this" means.
+        const replied = replyMedia(evt.replyTo).slice(0, MAX_IMAGES);
+        const newer = [...media, ...(evt.media ?? [])].map((m) => m.key).filter((k) => !replied.includes(k));
+        const refs = [...replied, ...(replied.length < MAX_IMAGES ? newer.slice(-(MAX_IMAGES - replied.length)) : [])];
+        const blobs = refs.length ? await redis().mget<(string | null)[]>(...refs.map((k) => keys.media(k))) : [];
+        const repliedCount = blobs.slice(0, replied.length).filter(Boolean).length;
         const files = blobs.flatMap((b64) => (b64 ? [{ type: "file" as const, data: Buffer.from(b64, "base64"), mediaType: "image/jpeg" }] : []));
         const note = await prep;
         const message =
@@ -431,8 +458,9 @@ export default defineChannel<State>({
                 `New message addressed to you:\n${line}`,
                 sentAfter.length ? `\n\nSent right after it (part of the same request):\n${sentAfter.join("\n")}` : "",
               ].join("")
-            : line);
-        const attributes = requestAttributes(evt.messageId, at);
+            : line) +
+          repliedNote(evt.replyTo, repliedCount);
+        const attributes = { ...requestAttributes(evt.messageId, at), ...(noRounds ? { noRounds: "1" } : {}) };
         try {
           await source.send(files.length ? [{ type: "text" as const, text: message }, ...files] : message, {
             // eve joins adjacent queued messages from one principal into one
@@ -444,6 +472,7 @@ export default defineChannel<State>({
           });
         } catch (err) {
           // The session never got them: keep the lines and photos for the retry or the next mention.
+          if (keepGoing) await releaseKeepGoing(conv, sender, evt.messageId).catch(() => undefined);
           await restoreBacklog(conv, lines, media).catch((e) => console.warn("[gmessages] restoring the backlog failed", e));
           throw err;
         }
@@ -475,12 +504,13 @@ export default defineChannel<State>({
       if (!verify(raw, h.get("x-gm-timestamp"), h.get("x-gm-signature"), process.env.GM_ADMIN_SECRET)) {
         return new Response("unauthorized", { status: 401 });
       }
-      // Polled every 2 min by gm-cookies: one MGET, not two GETs (billed per command).
-      const [state, heartbeat] = await redis().mget<[ConnectorState | null, number | string | null]>(
+      // Polled every 2 min by gm-cookies: one MGET, not three GETs (billed per command).
+      const [state, heartbeat, cookiesAt] = await redis().mget<[ConnectorState | null, number | string | null, number | string | null]>(
         keys.state,
         keys.heartbeat,
+        keys.cookiesAt,
       );
-      return Response.json({ ...(state ?? { state: "unknown", at: 0 }), heartbeat: Number(heartbeat ?? 0) });
+      return Response.json({ ...(state ?? { state: "unknown", at: 0 }), heartbeat: Number(heartbeat ?? 0), cookiesAt: Number(cookiesAt ?? 0) });
     }),
     // Debug: recent events of a conversation's session (admin HMAC). Body: { conversationId, limit? }
     POST("/gm/admin/transcript", async (request, { resolveSession, attachSession }) => {
@@ -530,10 +560,10 @@ export default defineChannel<State>({
       if (!verify(raw, h.get("x-gm-timestamp"), h.get("x-gm-signature"), process.env.GM_ADMIN_SECRET)) {
         return new Response("unauthorized", { status: 401 });
       }
-      const body = JSON.parse(raw) as { cookies?: Record<string, string>; force?: boolean };
+      const body = JSON.parse(raw) as { cookies?: Record<string, string>; force?: boolean; refresh?: boolean };
       if (!body.cookies || typeof body.cookies !== "object") return new Response("missing cookies", { status: 400 });
       // Handed straight to the connector, which consumes it within seconds.
-      await pushOutbox({ id: `cookies:${Date.now()}`, kind: "cookies", conversationId: "", cookies: body.cookies, force: body.force === true });
+      await pushOutbox({ id: `cookies:${Date.now()}`, kind: "cookies", conversationId: "", cookies: body.cookies, force: body.force === true, refresh: body.refresh === true });
       return new Response(null, { status: 202 });
     }),
   ],

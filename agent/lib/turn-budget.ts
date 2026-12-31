@@ -26,6 +26,9 @@ const keepGoing = () =>
     ? 'If anything is left to do, end with one short question in your own words: should you finish it overnight (you work on it between 1 and 6 AM, results at 8 AM)? Add that "bot keep going" gets another round now. If they say yes to overnight, queue it with the `overnight` tool then. For a change to your own code, offer only "bot keep going".'
     : 'If anything is left to do, end with one short line in your own words: you ran out of time on this, and they can say "bot keep going" for another round.';
 
+const ONLY_OVERNIGHT =
+  "They have had their big jobs or \"keep going\" rounds for today, so if anything is left to do, say that and end with one short question: should you finish it overnight (you work on it between 1 and 6 AM, results at 8 AM)? If they say yes, queue it with the `overnight` tool then. Don't offer to keep going now. A change to your own code can't go overnight: for those, just say what's left.";
+
 const note = (n: number) =>
   n >= HARD
     ? `[System note: ${n} tool calls for this request, and that's the limit: no more tools. Reply now with what you have, send any link you already made, and say plainly what isn't done.]`
@@ -66,12 +69,17 @@ export function withTurnBudget(prompt: Prompt): { prompt: Prompt; used: number }
 }
 
 /** What a request ran out of, its background workers included (turn-clock.ts). */
-export type Spent = ({ minutes: number } | { calls: number }) & { /** An overnight round (lib/overnight.ts). */ night?: boolean };
+export type Spent = ({ minutes: number } | { calls: number }) & { /** An overnight round (lib/overnight.ts). */ night?: boolean; /** Their big jobs or rounds for today are used up (lib/big-work.ts). */ usedUp?: boolean; /** A "keep going" past the day's last one: no work at all. */ noRounds?: boolean };
+
+const NO_ROUNDS =
+  "[System note: they have used their 3 \"keep going\" rounds for today (they start again at 6 AM), so you do no work on this now and have no tools. Tell them that in a sentence or two, say what is still left, and end with one short question: should you finish it overnight (you work on it between 1 and 6 AM, results at 8 AM)? If they say yes, queue it with the `overnight` tool then. Don't say you did or started anything now.]";
 
 const outOf = (s: Spent) =>
-  s.night
+  s.noRounds
+    ? NO_ROUNDS
+    : s.night
     ? `[System note: ${"calls" in s ? `${s.calls} tool calls` : `${s.minutes} minutes`} in this overnight round, background workers included, and that's the end of it: no more tools. Write the report now: it starts with DONE, NOT DONE or BLOCKED, then what is finished, with links, and what exactly is left. Count something as finished only if it's published.]`
-    : `[System note: ${"calls" in s ? `${s.calls} tool calls` : `${s.minutes} minutes`} on this request, background workers included, and that's the limit: no more tools. Reply to the person now, in a few sentences: what you found or did, and plainly what you couldn't. Send any link you already made. ${keepGoing()}]`;
+    : `[System note: ${"calls" in s ? `${s.calls} tool calls` : `${s.minutes} minutes`} on this request, background workers included, and that's the limit: no more tools. Reply to the person now, in a few sentences: what you found or did, and plainly what you couldn't. Send any link you already made. ${s.usedUp ? ONLY_OVERNIGHT : keepGoing()}]`;
 
 /** The call's params with the notes in, and no tools once a limit is reached. `over`: what the request ran out of. */
 export function limitTurn<P extends { prompt: Prompt; toolChoice?: CallOptions["toolChoice"]; tools?: unknown }>(params: P, over: Spent | null = null): P {

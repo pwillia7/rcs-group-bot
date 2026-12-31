@@ -406,6 +406,7 @@ func cmdServe(ctx context.Context, cfg Config, store Store, log zerolog.Logger) 
 		case <-beat.C:
 			b.heartbeat(ctx)
 			go b.nudgePhone(ctx)
+			go b.checkFeed(ctx)
 			go b.retryPending(ctx)
 		}
 	}
