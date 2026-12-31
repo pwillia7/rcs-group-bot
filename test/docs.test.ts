@@ -13,6 +13,7 @@ import { toRcsText } from "../agent/lib/rcs-format";
 /** Upstash's REST API for the few commands documents use. */
 const values = new Map<string, string>();
 const lists = new Map<string, string[]>();
+const hashes = new Map<string, Record<string, any>>();
 const run = ([cmd, key, ...a]: any[]): unknown => {
   const list = lists.get(key) ?? [];
   switch (String(cmd).toLowerCase()) {
@@ -20,6 +21,7 @@ const run = ([cmd, key, ...a]: any[]): unknown => {
     case "set": return values.set(key, a[0]) && "OK";
     case "lrange": return list.slice(0, Number(a[1]) + 1);
     case "lrem": return lists.set(key, list.filter((x) => x !== (typeof a[1] === "string" ? a[1] : JSON.stringify(a[1])))) && 1;
+    case "hset": return hashes.set(key, { ...hashes.get(key), [a[0]]: JSON.parse(a[1]) }) && 1;
     case "lpush": return lists.set(key, [a[0], ...list]) && 1;
     default: return 1;
   }
@@ -43,6 +45,15 @@ test("a document is written, changed at the same link and listed once; another c
   assert.deepEqual((await listDocs("chat-a")).map((d) => d.id), [a.id, b.id]);
   assert.equal(await updateDoc("chat-b", a.id, { content: "x" }), null);
   assert.equal(await readDoc("../outbox"), null);
+});
+
+test("every page is in the chat's index, with who asked and its link but not its text", async () => {
+  const ids: string[] = [];
+  for (let i = 0; i < 25; i++) ids.push((await createDoc("chat-i", `Page ${i}`, "<p>secret</p>", true, "Sam", 1000)).id);
+  await updateDoc("chat-i", ids[0]!, { title: "Renamed" }, 2000);
+  const index = hashes.get("gm:doc-index:chat-i")!;
+  assert.equal(Object.keys(index).length, 25, "the short list keeps 20");
+  assert.deepEqual(index[ids[0]!], { id: ids[0], title: "Renamed", html: true, by: "Sam", createdAt: 1000, updatedAt: 2000, url: `https://bot.example.com/doc/${ids[0]}` });
 });
 
 test("the link survives the reply's formatting", () => {

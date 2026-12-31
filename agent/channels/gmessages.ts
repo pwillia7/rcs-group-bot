@@ -1,15 +1,17 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { defineChannel, POST } from "eve/channels";
-import { deliveries, queue } from "eve/events";
+import { calls } from "eve/events";
 
-import { noteAsk, settleAsks } from "../lib/asks";
+import { DONE, dropAsks, LOST, noteAsk, PAUSED, settleAsk } from "../lib/asks";
 import { logEntry } from "../lib/chatlog";
 import { claimInbound, finishInbound, releaseInbound, restoreBacklog, takeBacklog } from "../lib/inbound";
 import { classifyPhotoRef, RECENT_PICTURE_MS, waitForPhoto } from "../lib/photo-wait";
 import { getModelMode, isBotText, isNoReplyText, modelLabel, stripBotMarker, pickBackend, qwenHealthy, qwenSlow, replyEmoji, setModelMode, type ModelMode } from "../lib/models";
 import { keepReport, roundRunning, settleRound } from "../lib/overnight";
+import { besideAddress, conversationFrom } from "../lib/conversation";
 import { roundOf } from "../lib/overnight-turn";
+import { clockId, wasCut } from "../lib/turn-clock";
 import { keys, pushCapped, pushOutbox, redis, type ConnectorState } from "../lib/redis";
 import { toRcsText } from "../lib/rcs-format";
 import { applyIntent, findPoll, parseIntent } from "../lib/polls";
@@ -197,6 +199,7 @@ async function handleCommand(evt: InboundEvent, text: string, end: () => Promise
     case "reset": {
       await end().catch(() => undefined);
       await redis().del(keys.recent(conv));
+      await dropAsks(conv).catch((err) => console.warn("[gmessages] marking dropped requests failed", err));
       await reply(conv, "Started a fresh conversation (long-term memory is kept).", id);
       return true;
     }
@@ -254,10 +257,11 @@ export default defineChannel<State>({
   },
   audience: () => "private",
 
-  // Proactive sessions (schedules): start/resume the group's conversation; replies go out via `events` below.
+  // Proactive sessions (schedules): start/resume the group's conversation, or with `beside` a session next to it
+  // that doesn't wait for the group's queue (lib/conversation.ts); replies go out via `events` below.
   async receive({ message, target, ...send }, { from }) {
-    const t = target as { conversationId: string; conversationName?: string; isGroup?: boolean };
-    return await from(t.conversationId).send(message, {
+    const t = target as { conversationId: string; conversationName?: string; isGroup?: boolean; beside?: string };
+    return await from(t.beside ? besideAddress(t.conversationId, t.beside) : t.conversationId).send(message, {
       ...send,
       state: { conversationId: t.conversationId, conversationName: t.conversationName ?? "", isGroup: t.isGroup ?? true },
     });
@@ -537,7 +541,7 @@ export default defineChannel<State>({
   events: {
     async "turn.settled"(event, ctx) {
       // The request is answered: later messages go back to being backlog.
-      const conversationId = ctx.channel.continuation?.token;
+      const conversationId = conversationFrom(ctx.channel.continuation?.token);
       if (!conversationId) return;
       const request = ctx.session.auth.current?.attributes?.request;
       if (roundOf(request))
@@ -548,22 +552,23 @@ export default defineChannel<State>({
       const open = await redis().get<OpenRequest>(keys.openRequest(conversationId));
       const settled = ctx.session.auth.current?.attributes?.request;
       if (open && (!open.attributes?.request || open.attributes.request === settled)) await redis().del(keys.openRequest(conversationId));
-      // Its messages are done (their reaction stays); the next one waiting gets 👀 (lib/asks.ts).
+      // ✅ on the message it answered, or what else became of it (lib/asks.ts).
       try {
-        const senders = deliveries(ctx.view, { turnId: event.data.turnId }).flatMap((d) => (d.principal?.id ? [d.principal.id] : []));
-        const stillQueued: Record<string, number> = {};
-        for (const d of queue(ctx.view)) if (d.principal?.id) stillQueued[d.principal.id] = (stillQueued[d.principal.id] ?? 0) + 1;
-        const done = await settleAsks(conversationId, senders, stillQueued);
-        // Counts only. Senders but nothing done, turn after turn, would mean principal ids don't match senderAuth's.
-        if (senders.length || done.length) console.log(`[gmessages] reactions: ${senders.length} sender(s), ${done.length} done`);
+        // Not when a background worker of the request ends.
+        const id = typeof settled === "string" && !roundOf(settled) && !ctx.session.parent ? settled : undefined;
+        const emoji = event.data.outcome !== "completed" ? LOST : id && (await wasCut(clockId(id, conversationId)!)) ? PAUSED : DONE;
+        // `react` and then `no_reply`: the reaction was the answer, so it stays.
+        const onlyReacted = calls(ctx.view, { kind: "tool", turnId: event.data.turnId }).some((c) => c.name === "no_reply");
+        const n = await settleAsk(conversationId, id, emoji, { onlyReacted });
+        if (id) console.log(`[gmessages] request ${event.data.outcome}: ${n} message(s) marked ${emoji}`);
       } catch (err) {
-        console.warn("[gmessages] tracking reactions failed", err);
+        console.warn("[gmessages] marking the request done failed", err);
       }
     },
     async "content.completed"(event, ctx) {
       const data = event.data as { kind?: string; phase?: string; value?: unknown };
       if (data.kind !== "text" || data.phase !== "reply" || typeof data.value !== "string") return;
-      const conversationId = ctx.channel.continuation?.token;
+      const conversationId = conversationFrom(ctx.channel.continuation?.token);
       if (!conversationId || !data.value.trim()) return;
       // The model sometimes writes "no_reply" as text instead of calling the tool.
       if (isNoReplyText(data.value)) {

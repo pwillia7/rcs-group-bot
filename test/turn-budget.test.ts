@@ -76,8 +76,8 @@ test("out of time: no tools, and the note comes last so the cached prompt still 
 });
 
 test("a request and its workers share one clock; handing out work is not a tool call", () => {
-  assert.equal(clockId("135587", "1618"), clockId("135587", "subagent:wrun_1:0"));
-  assert.equal(clockId("", "1618"), "1618");
+  assert.equal(clockId("m1", "42"), clockId("m1", "subagent:wrun_1:0"));
+  assert.equal(clockId("", "42"), "42");
   assert.equal(clockId(undefined, undefined), undefined);
   const c: Clock = { start: min(0) };
   for (const [i, name] of ["bash", "agent", "read_history", "document"].entries()) (c[startField(String(i), name)] = `${callKind(name)}:${min(i)}`), (c[`e:${i}`] = min(i + 1));

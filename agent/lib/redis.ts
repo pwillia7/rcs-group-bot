@@ -23,6 +23,8 @@ export const keys = {
   /** A document the bot wrote (lib/docs.ts), and a chat's list of them, last changed first. */
   doc: (id: string) => `${prefix}:doc:${id}`,
   docs: (conversationId: string) => `${prefix}:docs:${conversationId}`,
+  /** Every document of a chat, without its text (the dashboard's Pages). Hash: id -> DocEntry JSON. */
+  docIndex: (conversationId: string) => `${prefix}:doc-index:${conversationId}`,
   modelMode: `${prefix}:model-mode`,
   /** Set (with a TTL) when Qwen missed its first-token deadline; auto mode uses Claude meanwhile. */
   qwenSlow: `${prefix}:qwen-slow`,

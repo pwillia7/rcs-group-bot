@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import MarkdownIt from "markdown-it";
 
+import { refreshDashboard } from "./dashboard";
 import { framePage } from "./pages";
 import { keys, redis } from "./redis";
 
@@ -10,8 +11,12 @@ import { keys, redis } from "./redis";
 // they can be edited, and they go away. A page needs no sign-in, so its link
 // is the only lock: ids are random, and pages ask not to be indexed.
 
-export type Doc = { id: string; conv: string; title: string; content: string; /** `content` is an interactive page (lib/pages.ts), not Markdown. */ html?: boolean; createdAt: number; updatedAt: number };
+export type Doc = { id: string; conv: string; title: string; content: string; /** `content` is an interactive page (lib/pages.ts), not Markdown. */ html?: boolean; /** Chat name of whoever asked for it. */ by?: string; createdAt: number; updatedAt: number };
 export type DocRef = Pick<Doc, "id" | "title" | "updatedAt">;
+
+/** What the dashboard's Pages lists. */
+export type DocEntry = Omit<Doc, "conv" | "content"> & { url: string };
+export const docEntry = ({ conv: _conv, content: _content, ...rest }: Doc): DocEntry => ({ ...rest, url: docUrl(rest.id) ?? "" });
 
 export const MAX_DOC_CHARS = 60_000;
 /** Counted from the last change. */
@@ -45,12 +50,13 @@ async function store(doc: Doc): Promise<Doc> {
   const p = r.pipeline().set(keys.doc(doc.id), doc, { ex: DOC_TTL_S });
   for (const d of old) p.lrem(key, 0, d);
   const ref: DocRef = { id: doc.id, title: doc.title, updatedAt: doc.updatedAt };
-  await p.lpush(key, ref).ltrim(key, 0, LISTED - 1).expire(key, DOC_TTL_S).exec();
+  await p.lpush(key, ref).ltrim(key, 0, LISTED - 1).expire(key, DOC_TTL_S).hset(keys.docIndex(doc.conv), { [doc.id]: JSON.stringify(docEntry(doc)) }).exec();
+  await refreshDashboard("docs");
   return doc;
 }
 
-export async function createDoc(conv: string, title: string, content: string, html = false, now = Date.now()): Promise<Doc> {
-  return store({ id: randomBytes(12).toString("hex"), conv, title, content, ...(html ? { html } : {}), createdAt: now, updatedAt: now });
+export async function createDoc(conv: string, title: string, content: string, html = false, by = "", now = Date.now()): Promise<Doc> {
+  return store({ id: randomBytes(12).toString("hex"), conv, title, content, ...(html ? { html } : {}), ...(by ? { by } : {}), createdAt: now, updatedAt: now });
 }
 
 /** Change a document at the same link. Null when this chat has no such document. */

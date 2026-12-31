@@ -25,10 +25,12 @@ export default defineSchedule({
       return;
     }
     const day = new Date().toISOString().slice(0, 10);
+    // Its own session: the chat's queue can be an hour long (lib/conversation.ts).
+    const request = `schedule:daily-stupid-quote:${day}`;
     waitUntil(
-      to(gmessages, { conversationId }).send(PROMPT, {
-        auth: appAuth,
-        idempotencyKey: `schedule:daily-stupid-quote:${day}`,
+      to(gmessages, { conversationId, beside: "daily-quote" }).send(PROMPT, {
+        auth: { ...appAuth, attributes: { request } },
+        idempotencyKey: request,
       }),
     );
   },

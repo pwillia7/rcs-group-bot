@@ -81,6 +81,11 @@ export function readClock(clock: Clock | null, now: number): { ms: number; limit
   return { ms: now - start - waiting, limit: building && onePage(pages) ? BUILD_LIMIT_MS : LIMIT_MS, calls };
 }
 
+/** The request ran into a limit, so a turn that ends normally still isn't done. The message's last reaction shows it (asks.ts). */
+export const noteCut = (id: string | undefined): Promise<unknown> =>
+  id ? redis().hset(keys.turnClock(id), { cut: "limit" }).catch((error) => console.warn("[turn-clock] cut not noted", error)) : Promise.resolve();
+export const wasCut = async (id: string): Promise<boolean> => (await redis().hget(keys.turnClock(id), "cut")) !== null;
+
 /** What the request ran out of, or null. Never fails a turn. */
 export async function spent(id: string | undefined, now = Date.now()): Promise<Spent | null> {
   if (!id || process.env.TURN_BUDGET === "off") return null;

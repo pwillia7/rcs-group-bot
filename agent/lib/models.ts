@@ -4,7 +4,7 @@ import { gateway, wrapLanguageModel, type LanguageModelMiddleware } from "ai";
 import { nightOnClaude, roundOf } from "./overnight-turn";
 import { keys, redis } from "./redis";
 import { limitTurn } from "./turn-budget";
-import { clockId, spent } from "./turn-clock";
+import { clockId, noteCut, spent } from "./turn-clock";
 
 import { BACKEND_EMOJI, type Backend } from "./bot-marker";
 export type { Backend } from "./bot-marker";
@@ -315,7 +315,9 @@ export type CallInfo = { request?: string; conv?: string };
 const qwenOrNothing = (info: CallInfo) => roundOf(info.request) !== null && !nightOnClaude();
 
 async function prepared(params: CallParams, info: CallInfo): Promise<CallParams> {
-  const over = await spent(clockId(info.request, info.conv));
+  const id = clockId(info.request, info.conv);
+  const over = await spent(id);
+  if (over) await noteCut(id);
   if (over) console.log(`[models] request out of ${"calls" in over ? `tool calls (${over.calls})` : `time (${over.minutes} min)`}: no more tools`);
   return limitTurn({ ...params, prompt: dropNoReplyText(dropOldPictures(params.prompt)) }, over);
 }

@@ -1,10 +1,11 @@
 import { defineHook } from "eve/hooks";
 
+import { askStarted } from "../lib/asks";
 import { conversationFrom } from "../lib/conversation";
 import { keys, redis } from "../lib/redis";
 import { clockId } from "../lib/turn-clock";
 
-/** Starts the request's clock (lib/turn-clock.ts). eve finishes this hook before the turn's first model call. */
+/** Starts the request's clock (lib/turn-clock.ts) and turns its message's ⏳ into 👀 (lib/asks.ts). eve finishes this hook before the turn's first model call. */
 export default defineHook({
   events: {
     async "turn.started"(_event, ctx) {
@@ -12,8 +13,10 @@ export default defineHook({
       // A background worker runs on its request's clock, so it doesn't start it again.
       if (!conv || ctx.channel.kind === "schedule" || ctx.session.parent) return;
       try {
-        const clock = keys.turnClock(clockId(ctx.session.auth.current?.attributes?.request, conv)!);
+        const request = ctx.session.auth.current?.attributes?.request;
+        const clock = keys.turnClock(clockId(request, conv)!);
         await redis().pipeline().del(clock).hset(clock, { start: Date.now() }).expire(clock, 6 * 3600).exec();
+        if (typeof request === "string") await askStarted(conv, request);
       } catch (err) {
         console.warn("[turn-start] failed", err);
       }

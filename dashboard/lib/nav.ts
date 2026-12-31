@@ -5,6 +5,7 @@ export const NAV: { href: string; label: string }[] = [
   { href: "/turns", label: "Turns" },
   { href: "/journal", label: "Journal" },
   { href: "/links", label: "Links" },
+  { href: "/pages", label: "Pages" },
   { href: "/stats", label: "Stats" },
   { href: "/memory", label: "Memory" },
   { href: "/prompt", label: "Prompt" },

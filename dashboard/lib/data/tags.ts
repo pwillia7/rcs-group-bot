@@ -11,6 +11,8 @@ export const TAGS = {
   journal: "journal",
   /** Live state (connector, model, reminders, polls): mostly time-based, 15 s. */
   status: "status",
+  /** Documents and pages the bot made (agent/lib/docs.ts). */
+  docs: "docs",
   /** The bot's long-term notes (eve file memory). */
   memory: "memory",
 } as const;

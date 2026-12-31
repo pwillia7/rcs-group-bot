@@ -9,6 +9,7 @@ A private website for your group: what the bot is doing right now and what it's 
 | Turns | Every answer: model, time taken, tools, tokens, cost | `agent/hooks/turn-log.ts` |
 | Journal | A diary of the chat, one entry a day: topics, decisions, best lines, who talked, links | `agent/lib/journal.ts` (needs `CHAT_LOG=on`) |
 | Links | Every link shared in the chat, searchable | the journal |
+| Pages | Every document and page the bot made, with links and search (ones from before this page existed appear after their next change) | `agent/lib/docs.ts` |
 | Stats | Messages per day and per person | the journal |
 | Memory | The bot's long-term notes, read-only | eve file memory in Blob |
 | Prompt | The bot's instructions and skills, read-only | `scripts/dashboard-manifest.mjs` at each deploy |

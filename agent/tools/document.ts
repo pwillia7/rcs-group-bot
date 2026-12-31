@@ -45,7 +45,7 @@ export default defineTool({
       if (!docUrl("x")) return "Not saved: this deployment has no public address (DOCS_URL).";
       const text = html ? cleanHtml(content) : content;
       if (html && !/<\w/.test(text)) return "Not saved: with `html`, `content` must be an HTML file.";
-      const doc = await createDoc(conv, title, text, html);
+      const doc = await createDoc(conv, title, text, html, String(ctx.session.auth.current?.attributes?.name ?? ""));
       const check = html ? `${checked(await checkPage(await ctx.getSandbox(), doc.id, text))}\n` : "";
       return `${check}Saved. Put this link in your reply, with a few words on what it is; don't repeat the document: ${docUrl(doc.id)}\n(Kept ${DOC_TTL_DAYS} days after its last change.)`;
     }

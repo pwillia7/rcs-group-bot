@@ -1,12 +1,14 @@
 // Reactions on the messages the bot is working on, instead of a reply that
 // says "on it". A reply can land under someone else's message and read as
 // its answer; a reaction sits on the message it's about:
-//   👀  seen, being worked on
-//   ⏳  waiting behind someone else's request (the channel queues turns)
-//   anything  the bot's own reaction (tools/react.ts), which it ends on
-// It stays on once the turn that answered it settles: removed, a 👀 on a
-// quick question shows for a few seconds and nobody sees it, and every change
-// is another update on people's phones. Settling only stops tracking it.
+//   ⏳  waiting behind another request (the channel queues turns)
+//   👀  being worked on
+// and, once its turn is over:
+//   ✅  done
+//   ⏸️  stopped at the time or tool limit, with more to do
+//   ❌  broke, or was dropped by /new
+//   anything  the bot's own reaction (tools/react.ts), when that was the whole answer
+// A person has one reaction per message, so each replaces the last.
 //
 // One hash per conversation, messageId -> Ask, so two mentions arriving at
 // once can't overwrite each other.
@@ -21,17 +23,23 @@ export type Ask = {
   sender: string;
   /** When the channel took it (ms). */
   at: number;
+  /** When its turn started (ms); not set while it waits. */
+  started?: number;
   /** The reaction on it now. */
   emoji: string;
-  /** The emoji the bot chose for it (tools/react.ts): it ends on this. */
+  /** The emoji the bot chose for it (tools/react.ts). */
   chosen?: string;
 };
 
 export const SEEN = "👀";
 export const WAITING = "⏳";
-/** Past this an ask's turn is assumed gone (the longest turns run ~35 min). */
+export const DONE = "✅";
+export const PAUSED = "⏸️";
+export const LOST = "❌";
+/** Past this an ask no longer makes new ones wait: its turn is assumed gone (the longest run ~35 min). */
 export const LIVE_MS = 60 * 60_000;
-const TTL_S = 3 * 3600;
+/** Kept this long, so one that waited for hours still gets its ✅. */
+const KEEP_MS = 12 * 60 * 60_000;
 
 type Send = (item: OutboxItem) => Promise<void>;
 const send0: Send = (item) => pushOutbox(item);
@@ -48,11 +56,11 @@ export async function listAsks(conv: string, r: Redis = redis()): Promise<Ask[]>
     .sort((a, b) => a.at - b.at);
 }
 
-const isLive = (a: Ask, now: number) => now - a.at < LIVE_MS;
+const isLive = (a: Ask, now: number) => now - (a.started ?? a.at) < LIVE_MS;
 
 async function save(conv: string, ask: Ask, r: Redis) {
   const key = keys.asks(conv);
-  await r.pipeline().hset(key, { [ask.messageId]: JSON.stringify(ask) }).expire(key, TTL_S).exec();
+  await r.pipeline().hset(key, { [ask.messageId]: JSON.stringify(ask) }).expire(key, KEEP_MS / 1000).exec();
 }
 
 /**
@@ -80,7 +88,7 @@ export async function noteAsk(
 
 /**
  * The bot's own reaction on `sender`'s message, as tools/react.ts calls it:
- * replaces its 👀 now and stays the message's last reaction. Undefined when the turn
+ * replaces its 👀 now, and stays when it was the whole answer (settleAsk). Undefined when the turn
  * answers nobody's mention (a scheduled post, a reminder).
  */
 export async function chooseReaction(
@@ -105,36 +113,43 @@ export async function chooseReaction(
   return chosen;
 }
 
-/**
- * A turn settled: the asks it answered are done. They keep their reaction
- * (the bot's chosen one if it picked one; one still ⏳ becomes 👀). `senders` are the principals of the messages it
- * took in; `stillQueued` counts each sender's messages still waiting for a
- * later turn, whose asks (their newest) stay tracked. Asks too old to be live
- * go too. The next one in line, if it was ⏳, gets 👀: its turn starts now.
- */
-export async function settleAsks(
-  conv: string,
-  senders: string[],
-  stillQueued: Record<string, number>,
-  opts: { r?: Redis; send?: Send; now?: number } = {},
-): Promise<Ask[]> {
+/** The turn that answers `request` starts now: ⏳ becomes 👀. */
+export async function askStarted(conv: string, request: string, opts: { r?: Redis; send?: Send; now?: number } = {}): Promise<void> {
   const { r = redis(), send = send0, now = Date.now() } = opts;
+  const a = (await listAsks(conv, r)).find((x) => x.messageId === request);
+  if (!a) return;
+  if (a.emoji === WAITING) await send(reactionItem(conv, a.messageId, SEEN, "switch"));
+  await save(conv, { ...a, emoji: a.emoji === WAITING ? SEEN : a.emoji, started: now }, r);
+}
+
+/**
+ * The turn that answered `request` is over: its message ends on `emoji`, or on
+ * the bot's own reaction when that was the whole answer (`onlyReacted`). By
+ * message id: counting a person's messages could mark one that still waits.
+ * Returns how many messages that was (one or none). Ones too old to matter are forgotten.
+ */
+export async function settleAsk(
+  conv: string,
+  request: string | undefined,
+  emoji: string,
+  opts: { r?: Redis; send?: Send; now?: number; onlyReacted?: boolean } = {},
+): Promise<number> {
+  const { r = redis(), send = send0, now = Date.now(), onlyReacted = false } = opts;
   const asks = await listAsks(conv, r);
-  if (!asks.length) return [];
-  const drop = new Set<Ask>(asks.filter((a) => !isLive(a, now)));
-  for (const s of new Set(senders)) {
-    const theirs = asks.filter((a) => a.sender === s && isLive(a, now));
-    for (const a of theirs.slice(0, Math.max(0, theirs.length - (stillQueued[s] ?? 0)))) drop.add(a);
-  }
-  if (drop.size) await r.hdel(keys.asks(conv), ...[...drop].map((a) => a.messageId));
-  for (const a of drop) {
-    const last = a.chosen ?? (a.emoji === WAITING ? SEEN : a.emoji);
+  const mine = request ? asks.filter((a) => a.messageId === request) : [];
+  for (const a of mine) {
+    const last = (emoji === DONE && onlyReacted && a.chosen) || emoji;
     if (last !== a.emoji) await send(reactionItem(conv, a.messageId, last, "switch"));
   }
-  const next = asks.find((a) => !drop.has(a));
-  if (next?.emoji === WAITING) {
-    await send(reactionItem(conv, next.messageId, SEEN, "switch"));
-    await save(conv, { ...next, emoji: SEEN }, r);
-  }
-  return [...drop];
+  const gone = [...mine, ...asks.filter((a) => !mine.includes(a) && now - (a.started ?? a.at) >= KEEP_MS)];
+  if (gone.length) await r.hdel(keys.asks(conv), ...gone.map((a) => a.messageId));
+  return mine.length;
+}
+
+/** /new ended the session, and every request still open with it. */
+export async function dropAsks(conv: string, opts: { r?: Redis; send?: Send } = {}): Promise<void> {
+  const { r = redis(), send = send0 } = opts;
+  const asks = await listAsks(conv, r);
+  await r.del(keys.asks(conv));
+  for (const a of asks) await send(reactionItem(conv, a.messageId, LOST, "switch"));
 }

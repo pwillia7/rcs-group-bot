@@ -4,7 +4,7 @@
 // Unset DASHBOARD_URL = no dashboard, and this does nothing.
 // Never throws, never waits more than 10 s: a failure only delays the page.
 
-export type DashboardTag = "journal" | "status";
+export type DashboardTag = "journal" | "status" | "docs";
 
 export async function refreshDashboard(...tags: DashboardTag[]): Promise<void> {
   const url = process.env.DASHBOARD_URL;
