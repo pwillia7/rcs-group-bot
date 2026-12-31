@@ -9,6 +9,7 @@ import { replyEmoji } from "../lib/models";
 import { postPicture } from "../lib/post-picture";
 import { postedNext } from "../lib/waiting";
 import { pushOutbox } from "../lib/redis";
+import { notAtNight } from "../lib/overnight-turn";
 
 // Memes drawn with ImageMagick in the sandbox (lib/magick.ts), on a template
 // found by name (lib/meme-templates.ts: memegen.link's templates with their
@@ -57,6 +58,8 @@ export default defineTool({
     const spaceId = ctx.conversation?.space?.id ?? "";
     const conv = spaceId.startsWith("gmessages:") ? spaceId.slice("gmessages:".length) : "";
     if (!conv) return "Memes can only be posted inside the group chat.";
+    const night = notAtNight(ctx);
+    if (night) return night;
     if ([meme, file, url].filter((v) => v !== undefined).length !== 1) return "Give exactly one of `meme`, `file` or `url`.";
 
     let text = lines;

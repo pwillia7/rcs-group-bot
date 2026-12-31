@@ -49,6 +49,13 @@ export const keys = {
   openRequest: (conversationId: string) => `${prefix}:open-request:${conversationId}`,
   /** Messages addressed to the bot that it reacted to and hasn't answered yet (lib/asks.ts). Hash: messageId -> Ask JSON. */
   asks: (conversationId: string) => `${prefix}:asks:${conversationId}`,
+  /** When a request started and its tool calls did (lib/turn-clock.ts): a hash, new each turn. */
+  turnClock: (requestId: string) => `${prefix}:turn-clock:${requestId}`,
+  /** Long jobs for the night (lib/overnight.ts): id -> Job JSON; the round running now; its reply; the day's summary is posted. */
+  overnight: (conversationId: string) => `${prefix}:overnight:${conversationId}`,
+  overnightRunning: (conversationId: string) => `${prefix}:overnight-running:${conversationId}`,
+  overnightSaid: (conversationId: string) => `${prefix}:overnight-said:${conversationId}`,
+  overnightSummary: (conversationId: string, day: string) => `${prefix}:overnight-summary:${conversationId}:${day}`,
   /** The group chat, one list per local day (lib/chatlog.ts). */
   chatlog: (conversationId: string, day: string) => `${prefix}:chatlog:${conversationId}:${day}`,
   /** Phone-history bookmarks (lib/history-index.ts): day -> history cursor; the nightly crawl's progress; its run lock. */

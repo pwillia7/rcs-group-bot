@@ -8,6 +8,8 @@ import { logEntry } from "../lib/chatlog";
 import { claimInbound, finishInbound, releaseInbound, restoreBacklog, takeBacklog } from "../lib/inbound";
 import { classifyPhotoRef, RECENT_PICTURE_MS, waitForPhoto } from "../lib/photo-wait";
 import { getModelMode, isBotText, isNoReplyText, modelLabel, stripBotMarker, pickBackend, qwenHealthy, qwenSlow, replyEmoji, setModelMode, type ModelMode } from "../lib/models";
+import { keepReport, roundRunning, settleRound } from "../lib/overnight";
+import { roundOf } from "../lib/overnight-turn";
 import { keys, pushCapped, pushOutbox, redis, type ConnectorState } from "../lib/redis";
 import { toRcsText } from "../lib/rcs-format";
 import { applyIntent, findPoll, parseIntent } from "../lib/polls";
@@ -370,9 +372,9 @@ export default defineChannel<State>({
         const received = Date.now();
         await pushOutbox({ id: `typing:${evt.messageId}`, kind: "typing", conversationId: conv });
         const at = evt.timestamp ?? Date.now();
-        // 👀 on the message now, or ⏳ when it waits behind another request
-        // (lib/asks.ts). Never fails the request.
-        const { waiting } = await noteAsk(conv, { messageId: evt.messageId, sender: senderAuth(evt).principalId }, false).catch((err) => {
+        // 👀 on the message now, or ⏳ when it waits behind another request or an
+        // overnight round (lib/asks.ts). Never fails the request.
+        const { waiting } = await noteAsk(conv, { messageId: evt.messageId, sender: senderAuth(evt).principalId }, await roundRunning(conv).catch(() => false)).catch((err) => {
           console.warn("[gmessages] reacting failed", err);
           return { waiting: false };
         });
@@ -537,6 +539,11 @@ export default defineChannel<State>({
       // The request is answered: later messages go back to being backlog.
       const conversationId = ctx.channel.continuation?.token;
       if (!conversationId) return;
+      const request = ctx.session.auth.current?.attributes?.request;
+      if (roundOf(request))
+        await settleRound(conversationId, String(request), event.data.outcome === "completed")
+          .then((job) => console.log(`[overnight] round ${request} ${event.data.outcome}: ${job ? `${job.status}${job.why ? ` (${job.why})` : ""}` : "its job is gone"}`))
+          .catch((err) => console.warn("[overnight] settling a round failed", err));
       // Unless a newer request replaced it: that one still waits, and takes its own follow-ups.
       const open = await redis().get<OpenRequest>(keys.openRequest(conversationId));
       const settled = ctx.session.auth.current?.attributes?.request;
@@ -563,6 +570,9 @@ export default defineChannel<State>({
         console.warn(`[gmessages] not sending the no_reply tool's name: ${JSON.stringify(data.value)}`);
         return;
       }
+      // An overnight round's report waits for the 8 AM summary.
+      const request = ctx.session.auth.current?.attributes?.request;
+      if (roundOf(request)) return await keepReport(conversationId, String(request), data.value);
       const base = `${ctx.session.id}:${ctx.position.line}:${ctx.position.index}`;
       const parts = chunk(toRcsText(data.value));
       // Mark who wrote it (Qwen or Claude); the connector skips its own 🤖 then.

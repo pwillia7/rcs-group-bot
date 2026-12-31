@@ -6,6 +6,7 @@ import { z } from "zod";
 import { fetchPicture, FONTS, readOutput, run, stage, stageFiles, type Input } from "../lib/magick";
 import { postPicture } from "../lib/post-picture";
 import { postedNext } from "../lib/waiting";
+import { notAtNight } from "../lib/overnight-turn";
 
 // ImageMagick on photos someone sent or picture links, in the sandbox
 // (lib/magick.ts): crop, resize, collage, rotate, flip, text, GIFs.
@@ -28,6 +29,8 @@ export default defineTool({
     const spaceId = ctx.conversation?.space?.id ?? "";
     const conv = spaceId.startsWith("gmessages:") ? spaceId.slice("gmessages:".length) : "";
     if (!conv) return "This only works inside the group chat.";
+    const night = notAtNight(ctx);
+    if (night) return night;
     const fetched: Input[] = [];
     try {
       for (const url of urls) fetched.push(await fetchPicture(url));

@@ -118,6 +118,31 @@ export function Upcoming({ s }: { s: Status }) {
   );
 }
 
+/** Long jobs the bot does at night, with each one's last report. */
+export function OvernightJobs({ s }: { s: Status }) {
+  if (!s.overnight.length) return <p className="dim">Nothing queued for overnight.</p>;
+  return (
+    <ul className="list">
+      {s.overnight.map((j) => (
+        <li key={j.id}>
+          <p style={{ paddingLeft: 0 }}>
+            <b>{j.title}</b> <span className="dim">({j.by}, {dayTime(j.addedAt)})</span>
+          </p>
+          <p style={{ paddingLeft: 0, marginTop: 6 }}>
+            <span className={`state ${j.cls}`}>{j.word}</span> <span className="dim">{j.detail}</span>
+          </p>
+          {j.report && (
+            <details className="more">
+              <summary>Last report</summary>
+              <p style={{ whiteSpace: "pre-wrap" }}>{j.report}</p>
+            </details>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function OpenPolls({ s }: { s: Status }) {
   if (!s.polls.length) return <p className="dim">No open polls.</p>;
   return (

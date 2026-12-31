@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { renderOpened, startPoll } from "../lib/polls";
+import { notAtNight } from "../lib/overnight-turn";
 
 export default defineTool({
   description:
@@ -11,6 +12,8 @@ export default defineTool({
     const spaceId = ctx.conversation?.space?.id ?? "";
     const conv = spaceId.startsWith("gmessages:") ? spaceId.slice("gmessages:".length) : "";
     if (!conv) return "Polls only work inside the group chat.";
+    const night = notAtNight(ctx);
+    if (night) return night;
     const poll = await startPoll(conv, question, options);
     return `${poll.id}: ${renderOpened(poll)}`;
   },

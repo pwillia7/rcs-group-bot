@@ -65,6 +65,13 @@ export class FakeRedis {
     for (const k of keys) if (this.live(k) && this.data.delete(k)) n++;
     return n;
   }
+  async incr(key: string) {
+    this.track("incr");
+    const e = this.live(key);
+    const n = Number(e?.value ?? 0) + 1;
+    this.data.set(key, { value: n, expiresAt: e?.expiresAt });
+    return n;
+  }
   async expire(key: string, s: number) {
     this.track("expire");
     const e = this.live(key);
@@ -152,6 +159,16 @@ export class FakeRedis {
     Object.assign(h, fields);
     this.data.set(key, { value: h, expiresAt: this.live(key)?.expiresAt });
     return added;
+  }
+  async hget(key: string, field: string) {
+    this.track("hget");
+    return (this.live(key)?.value as Record<string, unknown> | undefined)?.[field] ?? null;
+  }
+  async hsetnx(key: string, field: string, value: unknown) {
+    this.track("hsetnx");
+    if (((this.live(key)?.value as Record<string, unknown> | undefined) ?? {})[field] !== undefined) return 0;
+    await this.hset(key, { [field]: value });
+    return 1;
   }
   async hgetall(key: string) {
     this.track("hgetall");

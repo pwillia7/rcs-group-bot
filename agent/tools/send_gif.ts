@@ -7,6 +7,7 @@ import { searchGifs } from "../lib/gifs";
 import { replyEmoji } from "../lib/models";
 import { pushOutbox } from "../lib/redis";
 import { postedNext } from "../lib/waiting";
+import { notAtNight } from "../lib/overnight-turn";
 
 // Posts an animated GIF (or any image/short video) to the group as a real
 // attachment. The connector downloads the URL and uploads it to Google
@@ -47,6 +48,8 @@ export default defineTool({
   }),
   async execute({ query, url, pick = 1, preview, caption }, ctx) {
     if (!query && !url) return "Give a query or a url.";
+    const night = notAtNight(ctx);
+    if (night) return night;
     const spaceId = ctx.conversation?.space?.id ?? "";
     const conv = spaceId.startsWith("gmessages:")
       ? spaceId.slice("gmessages:".length)

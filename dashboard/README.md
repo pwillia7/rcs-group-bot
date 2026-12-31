@@ -5,7 +5,7 @@ A private website for your group: what the bot is doing right now and what it's 
 | Page | What it shows | Where it comes from |
 |---|---|---|
 | Overview | Live status, yesterday's journal headline, counts | everything below |
-| Status | Phone link, model mode, today's messages, upcoming reminders, open polls (refreshes every 30 s) | the bot's Redis keys |
+| Status | Phone link, model mode, today's messages, upcoming reminders, overnight jobs, open polls (refreshes every 30 s) | the bot's Redis keys |
 | Turns | Every answer: model, time taken, tools, tokens, cost | `agent/hooks/turn-log.ts` |
 | Journal | A diary of the chat, one entry a day: topics, decisions, best lines, who talked, links | `agent/lib/journal.ts` (needs `CHAT_LOG=on`) |
 | Links | Every link shared in the chat, searchable | the journal |

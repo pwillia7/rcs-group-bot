@@ -5,7 +5,7 @@ import { AutoRefresh } from "@/components/auto-refresh";
 import { Gate, Loading } from "@/components/gate";
 import { PageHead, Section } from "@/components/page-head";
 import { Countdowns } from "@/components/nerv-widgets";
-import { OpenPolls, StatusPanel, Upcoming } from "@/components/status-panel";
+import { OpenPolls, OvernightJobs, StatusPanel, Upcoming } from "@/components/status-panel";
 import { readManifest } from "@/lib/data/manifest";
 import { readStatus } from "@/lib/data/status";
 import { dayTime, TZ } from "@/lib/time";
@@ -52,6 +52,9 @@ async function Content() {
       <Section title="Coming up">
         <Countdowns nextReminder={s.reminders[0] && { at: s.reminders[0].dueAt, text: s.reminders[0].text }} quoteHour={QUOTE_HOUR} timeZone={TZ} />
         <Upcoming s={s} />
+      </Section>
+      <Section title="Overnight work">
+        <OvernightJobs s={s} />
       </Section>
       <Section title="Open polls">
         <OpenPolls s={s} />

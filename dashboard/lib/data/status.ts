@@ -7,6 +7,7 @@ import { cacheLife, cacheTag } from "next/cache";
 
 import { CONVERSATION, PREFIX, readRedis } from "./clients";
 import { TAGS } from "./tags";
+import { jobRows, type Job, type JobRow } from "../overnight";
 
 export type Reminder = { id: string; conversationId: string; text: string; by: string; dueAt: number; repeat: string };
 export type Poll = {
@@ -28,6 +29,8 @@ export type Status = {
   today: { messages: number; last?: { from: string; ts: number } };
   reminders: Reminder[];
   polls: Poll[];
+  /** Long jobs for the night. */
+  overnight: JobRow[];
 };
 
 const parse = <T>(v: T | string | null): T | null =>
@@ -55,19 +58,21 @@ export async function readStatus(): Promise<Status> {
   const r = readRedis();
   const p = PREFIX;
   const log = `${p}:chatlog:${CONVERSATION}:${today()}`;
-  const [[state, heartbeat, mode, lastBackend, qwenSlow, qwenDown], count, last, reminders, polls] = await Promise.all([
-    r.mget<[unknown, unknown, unknown, unknown, unknown, unknown]>(
+  const [[state, heartbeat, mode, lastBackend, qwenSlow, qwenDown, round], count, last, reminders, polls, jobs] = await Promise.all([
+    r.mget<[unknown, unknown, unknown, unknown, unknown, unknown, unknown]>(
       `${p}:state`,
       `${p}:heartbeat`,
       `${p}:model-mode`,
       `${p}:last-backend`,
       `${p}:qwen-slow`,
       `${p}:qwen-down`,
+      `${p}:overnight-running:${CONVERSATION}`,
     ),
     r.llen(log),
     r.lindex(log, -1),
     r.zrange<unknown[]>(`${p}:reminders`, Date.now(), "+inf", { byScore: true, offset: 0, count: 20 }),
     r.hgetall<Record<string, unknown>>(`${p}:polls:${CONVERSATION}`),
+    r.hgetall<Record<string, unknown>>(`${p}:overnight:${CONVERSATION}`),
   ]);
   const st = parse<{ state: string; reason?: string; at?: number }>(state as string);
   const lastEntry = parse<{ from: string; ts: number }>(last as string);
@@ -88,5 +93,11 @@ export async function readStatus(): Promise<Status> {
     polls: Object.values(polls ?? {})
       .map((v) => parse<Poll>(v as string))
       .filter((x): x is Poll => !!x && !x.closed),
+    overnight: jobRows(
+      Object.values(jobs ?? {})
+        .map((v) => parse<Job>(v as string))
+        .filter((x): x is Job => !!x),
+      typeof round === "string" ? round : null,
+    ),
   };
 }

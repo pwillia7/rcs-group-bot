@@ -1,6 +1,7 @@
 import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
 
+import { conversationFrom } from "./lib/conversation";
 import { claudeModel, CONTEXT_WINDOW, FALLBACK_MODEL, pickBackend, qwenModel } from "./lib/models";
 
 export default defineAgent({
@@ -9,11 +10,14 @@ export default defineAgent({
   // The choice is memoized per turn so one turn never flips backends between steps
   // (the middleware still falls back if Qwen dies mid-turn).
   model: defineDynamic(async (ctx) => {
-    const backend = await ctx.memo(["backend", ctx.turn?.id ?? null], pickBackend);
+    const request = ctx.session?.auth?.current?.attributes?.request;
+    const conv = ctx.channel?.kind === "schedule" ? undefined : conversationFrom(ctx.channel?.continuationToken) || undefined;
+    const info = { ...(typeof request === "string" && request ? { request } : {}), conv };
+    const backend = await ctx.memo(["backend", ctx.turn?.id ?? null], () => pickBackend(info));
     if (backend === "qwen") {
-      return { model: qwenModel(), reasoning: "low", modelContextWindowTokens: CONTEXT_WINDOW };
+      return { model: qwenModel(info), reasoning: "low", modelContextWindowTokens: CONTEXT_WINDOW };
     }
-    return { model: claudeModel(), reasoning: "low", modelContextWindowTokens: CONTEXT_WINDOW };
+    return { model: claudeModel(info), reasoning: "low", modelContextWindowTokens: CONTEXT_WINDOW };
   }),
   // Summaries always run on Claude. On 2026-11-21 a Qwen compaction spent the whole
   // 8192-token cap reasoning, returned an empty summary, and parked the session.

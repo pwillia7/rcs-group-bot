@@ -1,7 +1,10 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { gateway, wrapLanguageModel, type LanguageModelMiddleware } from "ai";
 
+import { nightOnClaude, roundOf } from "./overnight-turn";
 import { keys, redis } from "./redis";
+import { limitTurn } from "./turn-budget";
+import { clockId, spent } from "./turn-clock";
 
 import { BACKEND_EMOJI, type Backend } from "./bot-marker";
 export type { Backend } from "./bot-marker";
@@ -186,7 +189,8 @@ async function markQwenSlow(): Promise<void> {
 }
 
 /** Decide the backend for one turn. */
-export async function pickBackend(): Promise<Backend> {
+export async function pickBackend(info: CallInfo = {}): Promise<Backend> {
+  if (qwenOrNothing(info)) return "qwen";
   const decided = routeWithoutChecks(await routingState());
   if (decided) {
     if (decided.backend === "claude" && !decided.why.startsWith("model mode")) console.log(`[models] turn starts on gateway: ${decided.why}`);
@@ -304,6 +308,18 @@ export function dropOldPictures(prompt: Prompt): Prompt {
   }) as Prompt;
 }
 
+/** Which request a call works on, for its time limit: the message's id, or the chat for a scheduled turn. */
+export type CallInfo = { request?: string; conv?: string };
+
+/** An overnight round (lib/overnight.ts) isn't worth paying Claude for: it fails, and the next one tries again. */
+const qwenOrNothing = (info: CallInfo) => roundOf(info.request) !== null && !nightOnClaude();
+
+async function prepared(params: CallParams, info: CallInfo): Promise<CallParams> {
+  const over = await spent(clockId(info.request, info.conv));
+  if (over) console.log(`[models] request out of ${"calls" in over ? `tool calls (${over.calls})` : `time (${over.minutes} min)`}: no more tools`);
+  return limitTurn({ ...params, prompt: dropNoReplyText(dropOldPictures(params.prompt)) }, over);
+}
+
 /**
  * Qwen -> Claude fallback.
  * - Qwen fails before answering (PC asleep, Funnel hiccup): rerun the call on Claude.
@@ -312,12 +328,13 @@ export function dropOldPictures(prompt: Prompt): Prompt {
  *   the turn and the next turns skip it for QWEN_SLOW_TTL_S.
  * A caller cancelling the call (params.abortSignal) is passed through, not retried.
  */
-const fallbackToGateway: LanguageModelMiddleware = {
+const fallbackToGateway = (info: CallInfo): LanguageModelMiddleware => ({
   specificationVersion: "v4",
-  transformParams: async ({ params }) => ({ ...params, prompt: dropNoReplyText(dropOldPictures(params.prompt)) }),
+  transformParams: ({ params }) => prepared(params, info),
   wrapGenerate: async ({ doGenerate, params }) => {
     const slow = await slowReason();
     if (slow) {
+      if (qwenOrNothing(info)) throw new Error(slow);
       console.log(`[models] call on gateway: ${slow}`);
       return gatewayGenerate(params, slow);
     }
@@ -326,7 +343,7 @@ const fallbackToGateway: LanguageModelMiddleware = {
       await recordBackend("qwen", "qwen");
       return result;
     } catch (error) {
-      if (params.abortSignal?.aborted) throw error;
+      if (params.abortSignal?.aborted || qwenOrNothing(info)) throw error;
       console.warn("[models] qwen generate failed; falling back to gateway", error);
       return gatewayGenerate(params, `qwen failed: ${errorText(error)}`);
     }
@@ -334,6 +351,7 @@ const fallbackToGateway: LanguageModelMiddleware = {
   wrapStream: async ({ model, params }) => {
     const slow = await slowReason();
     if (slow) {
+      if (qwenOrNothing(info)) throw new Error(slow);
       console.log(`[models] call on gateway: ${slow}`);
       return gatewayStream(params, slow);
     }
@@ -347,13 +365,17 @@ const fallbackToGateway: LanguageModelMiddleware = {
         try {
           return (await qwenStreamWithDeadline(model, thinkingOff(params))).stream;
         } catch (error) {
-          if (params.abortSignal?.aborted) throw error;
+          if (params.abortSignal?.aborted || qwenOrNothing(info)) throw error;
           return (await gatewayStream(params, `empty qwen reply, retry failed: ${errorText(error)}`)).stream;
         }
       };
       return { ...result, stream: retryEmptyReply(result.stream, again) };
     } catch (error) {
       if (params.abortSignal?.aborted) throw error;
+      if (qwenOrNothing(info)) {
+        await markQwenSlow(); // the next round waits until this has passed
+        throw error;
+      }
       let why: string;
       if (error instanceof QwenFirstTokenTimeout) {
         console.warn(`[models] ${error.message}; falling back to gateway for ${QWEN_SLOW_TTL_S}s`);
@@ -366,7 +388,7 @@ const fallbackToGateway: LanguageModelMiddleware = {
       return gatewayStream(params, why);
     }
   },
-};
+});
 
 /** Text that's only the no_reply tool's name, written instead of called. Plain "No reply." is a real answer. */
 export const isNoReplyText = (text: string) => /^\W*no[_-]reply\W*$/i.test(text);
@@ -467,8 +489,8 @@ export function qwenPlainModel() {
   return qwenProvider(QWEN_MODEL);
 }
 
-export function qwenModel() {
-  return wrapLanguageModel({ model: qwenProvider(QWEN_MODEL), middleware: fallbackToGateway });
+export function qwenModel(info: CallInfo = {}) {
+  return wrapLanguageModel({ model: qwenProvider(QWEN_MODEL), middleware: fallbackToGateway(info) });
 }
 
 /** Why a turn picked Claude at its start (pickBackend), as best it can be told afterwards. */
@@ -477,14 +499,14 @@ async function claudeTurnReason(): Promise<string> {
 }
 
 /** Claude for chat turns; records the backend so replies get Claude's emoji. */
-export function claudeModel() {
+export function claudeModel(info: CallInfo = {}) {
   return wrapLanguageModel({
     model: gateway(FALLBACK_MODEL),
     middleware: {
       specificationVersion: "v4",
       // Same as Qwen: pictures only on this turn's message, and a turn that
       // switches backends sees the same history.
-      transformParams: async ({ params }) => ({ ...params, prompt: dropNoReplyText(dropOldPictures(params.prompt)) }),
+      transformParams: ({ params }) => prepared(params, info),
       wrapGenerate: async ({ doGenerate }) => {
         await recordBackend("claude", await claudeTurnReason());
         return doGenerate();
